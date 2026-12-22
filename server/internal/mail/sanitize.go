@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -265,40 +266,37 @@ func cleanAttr(el atom.Atom, key, val string) (string, bool) {
 
 // normalizeURL does what browsers do before using a URL: strip leading and
 // trailing C0 controls and spaces, and remove tabs and newlines anywhere. Any
-// other control character makes the URL invalid.
+// other control character (C0, DEL or C1) makes the URL invalid.
+//
+// Every URL check below runs on this normalized string, which is also the one
+// written to the output: validating one spelling and emitting another lets a
+// URL through that the browser reads differently from us.
 func normalizeURL(raw string) (string, bool) {
 	u := strings.TrimFunc(raw, func(r rune) bool { return r <= 0x20 })
 	u = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(u)
-	for _, r := range u {
-		if r < 0x20 || r == 0x7f {
-			return "", false
-		}
+	if strings.IndexFunc(u, unicode.IsControl) >= 0 {
+		return "", false
 	}
 	return u, u != ""
 }
 
-// urlScheme reports whether a URL is absolute with one of the schemes. Browsers
-// ignore ASCII whitespace and control characters inside schemes ("jav\tascript:"),
-// so they are removed before checking.
-func urlScheme(raw string, schemes ...string) bool {
-	clean := strings.Map(func(r rune) rune {
-		if r <= 0x20 || r == 0x7f {
-			return -1
-		}
-		return r
-	}, raw)
-	i := strings.IndexByte(clean, ':')
-	if i <= 0 || strings.ContainsAny(clean[:i], "/?#") {
+// urlScheme reports whether a normalized URL is absolute with one of the
+// schemes. The scheme must be spelled exactly: browsers do not skip spaces
+// inside it, so "ht tp://x/../../admin" is a relative URL that would resolve
+// to a path on the webmail's own origin.
+func urlScheme(u string, schemes ...string) bool {
+	i := strings.IndexByte(u, ':')
+	if i <= 0 {
 		return false // relative URLs make no sense in an email
 	}
-	scheme := strings.ToLower(clean[:i])
+	scheme := strings.ToLower(u[:i])
 	for _, s := range schemes {
 		if scheme == s {
 			if s == "http" || s == "https" {
-				u, err := url.Parse(clean)
-				return err == nil && u.Host != "" && u.User == nil
+				p, err := url.Parse(u)
+				return err == nil && p.Host != "" && p.User == nil
 			}
-			return len(clean) > i+1
+			return len(u) > i+1
 		}
 	}
 	return false
