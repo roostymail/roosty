@@ -93,6 +93,11 @@ var xssCorpus = []string{
 	"<A href=\x11http://0>",
 	"<a href=\"\x01javascript:alert(1)\">x</a>",
 	"<img src=\"\x0bhttps://x.example/a.png\">",
+	`<A href="http ://0">`,
+	`<A href="http :/ /0">`,
+	`<A href="http ://000000000"00000000000000000000000000000000000>`,
+	"<A href=http://\u0092>",
+	`<div stYle=width:position0>`,
 }
 
 // assertSafe re-parses sanitized output like a browser would and checks every
@@ -125,8 +130,18 @@ func assertSafe(t *testing.T, input, out string) {
 					!strings.HasPrefix(v, "data:image/jp") && !strings.HasPrefix(v, "data:image/webp") {
 					t.Errorf("unsafe %s=%q survived (input %q)", k, a.Val, input)
 				}
-				if k == "style" && (strings.Contains(v, "url") || strings.Contains(v, "expression") || strings.Contains(v, `\`) || strings.Contains(v, "position")) {
-					t.Errorf("unsafe style %q survived (input %q)", a.Val, input)
+				if k == "style" {
+					if strings.Contains(v, "url") || strings.Contains(v, "expression") || strings.Contains(v, `\`) {
+						t.Errorf("unsafe style %q survived (input %q)", a.Val, input)
+					}
+					// Properties are judged by name: "position" as a word inside
+					// a value ("width: position0") positions nothing.
+					for _, decl := range strings.Split(v, ";") {
+						prop, _, _ := strings.Cut(decl, ":")
+						if prop = strings.TrimSpace(prop); prop != "" && !cssProps[prop] {
+							t.Errorf("style property %q not in allowlist (style %q, input %q)", prop, a.Val, input)
+						}
+					}
 				}
 				if (k == "href" || k == "src") && strings.IndexFunc(a.Val, unicode.IsControl) >= 0 {
 					t.Errorf("control character left in %s=%q (input %q)", k, a.Val, input)
@@ -229,5 +244,46 @@ func BenchmarkSanitize_Newsletter(b *testing.B) {
 	b.SetBytes(int64(len(in)))
 	for i := 0; i < b.N; i++ {
 		Sanitize(in, opts)
+	}
+}
+
+// Browsers do not drop spaces inside a URL, so "ht tp://x/../../admin" is a
+// relative link that resolves to a path on the webmail's own origin. The
+// sanitizer must validate the exact string it emits.
+func TestSanitize_RejectsURLsBrowsersReadAsRelative(t *testing.T) {
+	for _, href := range []string{
+		"http ://evil.example",
+		"ht tp://evil.example/../../../admin",
+		"http :/ /0",
+		"h ttps://evil.example",
+		"mai lto:/../../api/session",
+		"te l:/../../admin",
+		"http://\u0092",
+		"https://evil.example/\u0085x",
+	} {
+		for _, in := range []string{`<a href="` + href + `">x</a>`, `<img src="` + href + `" width="100">`} {
+			for _, allowRemote := range []bool{false, true} {
+				o := opts
+				o.AllowRemote = allowRemote
+				out := Sanitize(in, o).HTML
+				if strings.Contains(out, "href=") || strings.Contains(out, "<img") {
+					t.Errorf("%q kept a URL the browser reads differently: %s", in, out)
+				}
+			}
+		}
+	}
+}
+
+func TestSanitize_KeepsValidURLs(t *testing.T) {
+	for in, want := range map[string]string{
+		`<a href="  HTTPS://loja.example/a b?q=1#f ">x</a>`:      `href="HTTPS://loja.example/a b?q=1#f"`,
+		"<a href=\"https://loja.\nexample/p\">x</a>":             `href="https://loja.example/p"`,
+		`<a href="mailto:ana@roosty.test?subject=Oi tudo">x</a>`: `href="mailto:ana@roosty.test?subject=Oi tudo"`,
+		`<a href="tel:+55 11 5555-0100">x</a>`:                   `href="tel:+55 11 5555-0100"`,
+		`<div style="width: 10px; color: red">x</div>`:           `style="width: 10px; color: red"`,
+	} {
+		if out := Sanitize(in, opts).HTML; !strings.Contains(out, want) {
+			t.Errorf("%q lost %q: %s", in, want, out)
+		}
 	}
 }
