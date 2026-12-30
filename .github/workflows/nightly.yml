@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "30 3 * * *"
   workflow_dispatch:
+    inputs:
+      test_report:
+        description: Open the failure report even if every job passes (to check that the alert works)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -34,3 +39,48 @@ jobs:
         with:
           name: fuzz-crashers-${{ matrix.target }}
           path: server/**/testdata/fuzz/
+
+  # A failed night used to go unnoticed: nothing told anyone. This opens an
+  # issue (or comments on the open one) so the failure shows up in the
+  # repository. Details stay in the run; the issue only links to it.
+  report:
+    name: Report failure
+    needs: [fuzz]
+    if: always() && (needs.fuzz.result == 'failure' || inputs.test_report)
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open or update the nightly failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          IS_TEST: ${{ inputs.test_report && needs.fuzz.result != 'failure' }}
+        run: |
+          set -euo pipefail
+          failed=$(gh run view "$RUN_ID" --json jobs \
+            --jq '[.jobs[] | select(.conclusion == "failure") | "- " + .name] | join("\n")')
+          if [ "$IS_TEST" = "true" ]; then
+            title="Nightly failure report: test"
+            summary="Test of the nightly failure report, requested by hand. Nothing failed."
+            failed="- none"
+          else
+            title="Nightly run failed"
+            summary="The nightly run on $(date -u +%Y-%m-%d) failed."
+          fi
+          body=$(printf '%s\n\n%s\n\n%s\n\n%s\n' \
+            "$summary" \
+            "Run: $RUN_URL" \
+            "Failed jobs:" \
+            "$failed")
+          gh label create nightly-failure --color B60205 --force \
+            --description "The scheduled nightly run failed"
+          open=$(gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "$title" --label nightly-failure --body "$body"
+          fi
