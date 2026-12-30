@@ -52,7 +52,7 @@ export async function batch(calls: Call[]): Promise<Record<string, any>> {
 
 // ---------- types shared with the server ----------
 
-export interface Address { name?: string; email: string }
+export interface Address { name?: string; email: string; ascii?: string; warn?: string[] }
 export interface Mailbox { id: string; name: string; role?: string; parent?: string; total: number; unread: number }
 export interface Summary {
   id: number; mailbox: string; from: Address[]; to: Address[]; subject: string; date: string; preview: string

@@ -131,6 +131,17 @@ The client address comes from the connection. `X-Forwarded-For` is written by wh
 
 The counters live in memory: they start again when the server restarts and are not shared between copies of the server.
 
+## Sender checks
+
+The name and address of a sender are written by whoever sends the message. The mail package cleans them and marks what looks deceptive (`server/internal/mail/sender.go`); the interface decides what to show (`web/src/lib/sender.ts`).
+
+| Mark | When | What the reader sees |
+|---|---|---|
+| `name-is-address` | The name is, or carries, an email address other than the real one | The real address in place of the name, in the list and in the message, and a warning |
+| `lookalike` | A domain label mixes alphabets, is written only in Cyrillic letters that look Latin, or is punycode that does not decode | A warning with the address in punycode |
+| `hidden-chars` | Control, invisible or text-direction characters were removed from the name or address | A warning |
+| `idn` | The domain uses international characters and none of the above | No warning; the punycode form next to the address |
+
 ## Logs
 
 Logs never contain passwords, session cookies, message subjects or message content. Two tests keep it that way: one runs the real flows with every log line captured and searches for the secrets it used, the other reviews every logging call in the source. The only secret printed on purpose is the first-run setup code, once, so the operator can read it.

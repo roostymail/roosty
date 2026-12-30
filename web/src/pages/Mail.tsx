@@ -1,4 +1,5 @@
 import { createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import { senderLabel } from '../lib/sender'
 import { api, batch, setUnauthorizedHandler, Summary } from '../lib/api'
 import { navigate } from '../lib/router'
 import { applyUserTheme, initials, me, setMe, shortDate, toast, updatePrefs, brand } from '../lib/state'
@@ -152,12 +153,12 @@ function Row(props: { m: Summary }) {
   const who = () => {
     const sentBox = roleBox('sent')?.id === m().mailbox || roleBox('drafts')?.id === m().mailbox
     const a = sentBox ? m().to[0] : m().from[0]
-    return (sentBox ? 'Para: ' : '') + (a?.name || a?.email || '(desconhecido)')
+    return (sentBox ? 'Para: ' : '') + senderLabel(a)
   }
   return (
     <div class="row" classList={{ unread: m().unread, selected: selected()?.id === m().id }} role="option" aria-selected={selected()?.id === m().id}
       tabIndex={0} onClick={() => openMessage(m())} onKeyDown={(e) => e.key === 'Enter' && openMessage(m())}>
-      <span class="avatar">{initials(m().from[0]?.name || m().from[0]?.email || '?')}</span>
+      <span class="avatar">{initials(senderLabel(m().from[0]))}</span>
       <div class="row-body">
         <div class="row-line">
           <Show when={m().unread}><span class="dot" /></Show>

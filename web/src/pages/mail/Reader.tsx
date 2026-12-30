@@ -4,6 +4,7 @@ import { batch } from '../../lib/api'
 import { formatSize, fullDate, initials, toast, updatePrefs, me } from '../../lib/state'
 import Icon from '../../components/Icon'
 import { attachmentHref as hrefFor } from '../../lib/attachments'
+import { punycodeForm, senderLabel, senderWarnings } from '../../lib/sender'
 import type { Attachment } from '../../lib/api'
 import { body, bodyLoading, closeMessage, moveTo, openMessage, selected, setFlag, view } from './store'
 import { openComposer } from './Composer'
@@ -119,9 +120,13 @@ export default function Reader() {
               <button class={`icon-btn star ${m()!.flagged ? 'on' : ''}`} aria-label="Favorito" onClick={() => setFlag(m()!, 'flagged', !m()!.flagged)}><Icon name="star" /></button>
             </h1>
             <div class="sender">
-              <span class="avatar accent">{initials(sender()?.name || sender()?.email || '?')}</span>
+              <span class="avatar accent">{initials(senderLabel(sender()))}</span>
               <div class="sender-info">
-                <div><b>{sender()?.name || sender()?.email}</b> <Show when={sender()?.name}><span class="muted">&lt;{sender()?.email}&gt;</span></Show></div>
+                <div>
+                  <b>{senderLabel(sender())}</b>{' '}
+                  <Show when={sender()?.name && senderLabel(sender()) !== sender()?.email}><span class="muted sender-address">&lt;{sender()?.email}&gt;</span></Show>
+                  <Show when={punycodeForm(sender())}><span class="muted small sender-punycode"> ({punycodeForm(sender())})</span></Show>
+                </div>
                 <div class="muted small">para {(b()?.message.to || m()!.to).map((a) => a.name || a.email).join(', ') || 'mim'}
                   <Show when={b()?.message.cc?.length}> · cc {b()!.message.cc.map((a) => a.name || a.email).join(', ')}</Show>
                 </div>
@@ -129,6 +134,12 @@ export default function Reader() {
               <span class="muted small date">{fullDate(m()!.date)}</span>
             </div>
           </div>
+          <Show when={senderWarnings(sender()).length}>
+            <div class="banner warn sender-warning" role="alert">
+              <Icon name="alert" size={18} />
+              <div><For each={senderWarnings(sender())}>{(w) => <p>{w}</p>}</For></div>
+            </div>
+          </Show>
           <Show when={b()?.message.truncated}>
             <div class="privacy" role="status">
               <Icon name="alert" size={18} />
@@ -186,7 +197,7 @@ export default function Reader() {
           </Show>
           <Show when={!isRole('Drafts')}>
             <button class="quick-reply desktop-only" onClick={() => openComposer('reply')}>
-              <Icon name="reply" /><span>Responder para {sender()?.name || sender()?.email}…</span>
+              <Icon name="reply" /><span>Responder para {senderLabel(sender())}…</span>
             </button>
           </Show>
         </div>
