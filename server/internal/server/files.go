@@ -48,6 +48,31 @@ func safeType(ct string) string {
 	return ct
 }
 
+// attachmentDelivery decides how an attachment leaves the server. Only images
+// and PDFs may open inside the browser, and only when asked. A dangerous file
+// (see mail.DangerousAttachment) is always a plain download with a neutral
+// type, whatever type the sender declared.
+func attachmentDelivery(a *mail.Attachment, view bool) (contentType, disposition string) {
+	if a.Dangerous {
+		return "application/octet-stream", "attachment"
+	}
+	ct := safeType(a.Type)
+	if view && (strings.HasPrefix(ct, "image/") || ct == "application/pdf") {
+		return ct, "inline"
+	}
+	return ct, "attachment"
+}
+
+// inlineAllowed reports whether a part may be embedded in the message view:
+// raster images only, and never a file flagged as dangerous.
+func inlineAllowed(a *mail.Attachment) bool {
+	if a == nil || a.Dangerous {
+		return false
+	}
+	t := strings.ToLower(a.Type)
+	return strings.HasPrefix(t, "image/") && !strings.Contains(t, "svg")
+}
+
 func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request) {
 	p, err := s.fetchParsed(r)
 	if err != nil {
@@ -60,11 +85,7 @@ func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusNotFound, "anexo não encontrado")
 		return
 	}
-	disp := "attachment"
-	ct := safeType(a.Type)
-	if r.URL.Query().Get("view") == "1" && (strings.HasPrefix(ct, "image/") || ct == "application/pdf") {
-		disp = "inline"
-	}
+	ct, disp := attachmentDelivery(a, r.URL.Query().Get("view") == "1")
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": a.Name}))
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
@@ -79,7 +100,7 @@ func (s *Server) handleInline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := p.Part(0, r.URL.Query().Get("cid"))
-	if a == nil || !strings.HasPrefix(strings.ToLower(a.Type), "image/") || strings.Contains(strings.ToLower(a.Type), "svg") {
+	if !inlineAllowed(a) {
 		http.NotFound(w, r)
 		return
 	}

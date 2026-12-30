@@ -181,6 +181,12 @@ textarea.mono { font-family: ui-monospace, monospace; font-size: 13px; }
 .att .icon { color: var(--muted); }
 .att-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .att.pending { opacity: .6; }
+.att.risky { border-color: color-mix(in oklab, var(--danger) 45%, var(--border)); background: none; cursor: pointer; font: inherit; }
+.att.risky .icon { color: var(--danger); }
+.att-warning { margin-top: 10px; padding: 12px 14px; border-radius: 12px; background: color-mix(in oklab, var(--danger) 10%, var(--list)); color: var(--text); }
+.att-warning p { margin: 0 0 10px; overflow-wrap: anywhere; }
+.att-warning-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.att-warning a.btn { text-decoration: none; }
 .quick-reply { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 14px; color: var(--muted); text-align: left; margin-top: auto; }
 .quick-reply:hover { border-color: var(--accent); color: var(--text); }
 .reader-bottom { gap: 10px; padding: 10px 16px calc(14px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); background: var(--chrome); }

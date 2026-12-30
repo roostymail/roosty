@@ -41,6 +41,10 @@ type Attachment struct {
 	Size      int    `json:"size"`
 	ContentID string `json:"contentId,omitempty"`
 	Inline    bool   `json:"inline"`
+	// Dangerous marks files that can run code once downloaded (programs,
+	// scripts, web pages, disk images, macros). The interface warns before
+	// downloading them and the server never serves them inline.
+	Dangerous bool `json:"dangerous"`
 	data      []byte
 }
 
@@ -202,7 +206,8 @@ func Parse(r io.Reader) (*Parsed, error) {
 				if name == "" {
 					name = "anexo-" + strconv.Itoa(idx)
 				}
-				p.Attachments = append(p.Attachments, Attachment{Index: idx, Name: CleanFilename(name), Type: ct, Size: len(data), ContentID: cid, Inline: cid != "", data: data})
+				name = CleanFilename(name)
+				p.Attachments = append(p.Attachments, Attachment{Index: idx, Name: name, Type: ct, Size: len(data), ContentID: cid, Inline: cid != "", Dangerous: DangerousAttachment(name, ct), data: data})
 			}
 		case *gomail.AttachmentHeader:
 			ct, _, _ := ph.ContentType()
@@ -212,7 +217,8 @@ func Parse(r io.Reader) (*Parsed, error) {
 			}
 			data := read(part.Body)
 			cid := strings.Trim(ph.Get("Content-Id"), "<> ")
-			p.Attachments = append(p.Attachments, Attachment{Index: idx, Name: CleanFilename(name), Type: ct, Size: len(data), ContentID: cid, data: data})
+			name = CleanFilename(name)
+			p.Attachments = append(p.Attachments, Attachment{Index: idx, Name: name, Type: ct, Size: len(data), ContentID: cid, Dangerous: DangerousAttachment(name, ct), data: data})
 		}
 	}
 	if w.skipped || src.N <= 0 {

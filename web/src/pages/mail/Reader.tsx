@@ -1,8 +1,10 @@
 import DOMPurify from 'dompurify'
-import { createEffect, For, onCleanup, Show } from 'solid-js'
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
 import { batch } from '../../lib/api'
 import { formatSize, fullDate, initials, toast, updatePrefs, me } from '../../lib/state'
 import Icon from '../../components/Icon'
+import { attachmentHref as hrefFor } from '../../lib/attachments'
+import type { Attachment } from '../../lib/api'
 import { body, bodyLoading, closeMessage, moveTo, openMessage, selected, setFlag, view } from './store'
 import { openComposer } from './Composer'
 
@@ -79,6 +81,10 @@ export default function Reader() {
     }
   }
   const isRole = (r: string) => view().mailbox === r
+  const attachmentHref = (part: number) => hrefFor(m()!.mailbox, m()!.id, part)
+  // The dangerous attachment whose warning is open, if any. Closed when another message opens.
+  const [risky, setRisky] = createSignal<Attachment>()
+  createEffect(() => { m(); setRisky(undefined) })
 
   return (
     <section class="reader" aria-label="Leitura">
@@ -145,12 +151,31 @@ export default function Reader() {
               <div class="attachments">
                 <For each={b()!.message.attachments}>
                   {(a) => (
-                    <a class="att" href={`/api/attachment?m=${encodeURIComponent(m()!.mailbox)}&id=${m()!.id}&part=${a.index}`} download={a.name}>
-                      <Icon name="file" size={16} /><span class="att-name">{a.name}</span><span class="muted small">{formatSize(a.size)}</span>
-                    </a>
+                    <Show
+                      when={a.dangerous}
+                      fallback={
+                        <a class="att" href={attachmentHref(a.index)} download={a.name}>
+                          <Icon name="file" size={16} /><span class="att-name">{a.name}</span><span class="muted small">{formatSize(a.size)}</span>
+                        </a>
+                      }
+                    >
+                      {/* No direct link: a dangerous file is only downloaded after the warning below. */}
+                      <button class="att risky" aria-expanded={risky()?.index === a.index} onClick={() => setRisky(risky()?.index === a.index ? undefined : a)}>
+                        <Icon name="alert" size={16} /><span class="att-name">{a.name}</span><span class="muted small">{formatSize(a.size)}</span>
+                      </button>
+                    </Show>
                   )}
                 </For>
               </div>
+              <Show when={risky()}>
+                <div class="att-warning" role="alert">
+                  <p><strong>{risky()!.name}</strong> pode executar programas no seu computador. Só baixe se você conhece o remetente e estava esperando este arquivo.</p>
+                  <div class="att-warning-actions">
+                    <button class="btn" onClick={() => setRisky(undefined)}>Cancelar</button>
+                    <a class="btn danger" href={attachmentHref(risky()!.index)} download={risky()!.name} onClick={() => setRisky(undefined)}>Baixar mesmo assim</a>
+                  </div>
+                </div>
+              </Show>
             </Show>
           </Show>
           <Show when={!isRole('Drafts')}>
