@@ -18,6 +18,13 @@ import (
 // server points to a closed port, so tests here never reach IMAP.
 func newTestServer(t *testing.T, setupToken string) (*httptest.Server, *Server) {
 	t.Helper()
+	return newTestServerWith(t, Options{SetupToken: setupToken})
+}
+
+// newTestServerWith is newTestServer with chosen options; the data folder,
+// web files and version are filled in.
+func newTestServerWith(t *testing.T, o Options) (*httptest.Server, *Server) {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -36,7 +43,8 @@ func newTestServer(t *testing.T, setupToken string) (*httptest.Server, *Server) 
 		t.Fatal(err)
 	}
 	web := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>app</title>")}, "assets/app.js": {Data: []byte("x")}}
-	srv, err := New(st, cfg, Options{DataDir: dir, Web: web, Version: "test", SetupToken: setupToken})
+	o.DataDir, o.Web, o.Version = dir, web, "test"
+	srv, err := New(st, cfg, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,8 +145,8 @@ func TestSession_ForgedCookiesRejected(t *testing.T) {
 func TestLogin_DomainNotAllowed(t *testing.T) {
 	ts, _ := newTestServer(t, "")
 	code, body, _ := newClient(t, ts.URL).do("POST", "/api/auth/login", `{"email":"a@evil.test","password":"x"}`, true)
-	if code != http.StatusForbidden || body["error"] == nil {
-		t.Fatalf("got %d %v, want 403", code, body)
+	if code != http.StatusUnauthorized || body["error"] != genericLoginError {
+		t.Fatalf("got %d %v, want the same 401 as a wrong password", code, body)
 	}
 }
 
@@ -231,8 +239,8 @@ func TestAdmin_LoginAndProtection(t *testing.T) {
 		t.Errorf("blocked account not listed: %v", body)
 	}
 	code, _, _ := newClient(t, ts.URL).do("POST", "/api/auth/login", `{"email":"ana@roosty.test","password":"x"}`, true)
-	if code != http.StatusForbidden {
-		t.Errorf("blocked account login = %d, want 403", code)
+	if code != http.StatusUnauthorized {
+		t.Errorf("blocked account login = %d, want the same 401 as a wrong password", code)
 	}
 }
 

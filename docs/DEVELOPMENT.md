@@ -61,6 +61,9 @@ For frontend work, run `npm run dev` in `web/` (Vite on :5173 proxies `/api` to 
 | `ROOSTY_ALLOWED_DOMAINS` | | Comma-separated domains allowed to sign in |
 | `ROOSTY_ALLOWED_ACCOUNTS` | | Comma-separated addresses (with `list` mode) |
 | `ROOSTY_BRAND_NAME` / `ROOSTY_BRAND_ACCENT` / `ROOSTY_DEFAULT_THEME` | | Branding defaults |
+| `ROOSTY_LOGIN_MAX_PER_IP` | `20` | Sign-in attempts accepted from one address in 10 minutes |
+| `ROOSTY_LOGIN_MAX_PER_ACCOUNT` | `8` | Sign-in attempts accepted for one account in 10 minutes |
+| `ROOSTY_TRUSTED_PROXIES` | `1` | Reverse proxies in front of Roosty that add to `X-Forwarded-For`. Set `0` when Roosty is reached directly |
 | `ROOSTY_DEBUG` | `false` | Verbose logs |
 
 Values set through environment variables are shown locked in the admin panel.
@@ -106,6 +109,18 @@ Strict-Transport-Security: max-age=31536000; includeSubDomains
 ```
 
 With Caddy that is `header Strict-Transport-Security "max-age=31536000; includeSubDomains"`; with nginx, `add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;`.
+
+## Sign-in limits
+
+Three things slow down password guessing:
+
+- **Per address and per account.** At most 20 attempts from one address and 8 for one account in 10 minutes, both adjustable with the variables above. The administrator sign-in allows 10 attempts from one address in 15 minutes.
+- **Progressive delay.** After three failures in a row for the same account from the same address, each further failure doubles the wait before the next attempt: 2 s, 4 s, 8 s and so on, up to 15 minutes. The answer is `429` with a `Retry-After` header. A successful sign-in clears it, and failures are forgotten after an hour. It is counted per account and address together, so someone guessing from elsewhere does not delay the owner of the account.
+- **No hints about who has an account.** A wrong password, an address outside the allowed domains and a blocked account all get the same `401` and the same message, after about the same time. An unknown administrator name costs one password check, like a known one.
+
+The client address comes from the connection. `X-Forwarded-For` is written by whoever sends the request, so it is read only when the connection comes from this machine or a private network, and only the entry added by your own proxy counts (the last one, or the N-th from the end with `ROOSTY_TRUSTED_PROXIES=N`). If Roosty is published without a reverse proxy, set `ROOSTY_TRUSTED_PROXIES=0` so the header is never read. Your proxy must append to the header or overwrite it, which is what Traefik, Caddy and Nginx (`$proxy_add_x_forwarded_for`) do.
+
+The counters live in memory: they start again when the server restarts and are not shared between copies of the server.
 
 ## Logs
 
