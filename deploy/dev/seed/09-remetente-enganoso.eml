@@ -1,0 +1,14 @@
+From: "seguranca@banco.example" <aviso@xn--bnco-53d.example>
+To: Marina Gonçalves <marina@roosty.test>
+Subject: Confirme seus dados para evitar o bloqueio
+Date: Thu, 01 Oct 2026 10:05:00 -0300
+Message-ID: <remetente-enganoso-1@exemplo.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Prezada cliente,
+
+Identificamos um acesso incomum à sua conta. Confirme seus dados em até 24 horas para evitar o bloqueio.
+
+(Mensagem de exemplo do Roosty Mail: o nome do remetente mostra um endereço que não é o verdadeiro, e o domínio real usa uma letra de outro alfabeto para imitar "banco".)

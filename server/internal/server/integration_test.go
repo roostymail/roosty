@@ -9,6 +9,7 @@
 package server
 
 import (
+	"reflect"
 	"bufio"
 	"bytes"
 	"fmt"
@@ -124,7 +125,17 @@ func setupIT(t *testing.T) *itCtx {
 // server has it and IMAP APPEND otherwise.
 func (c *itCtx) deliver(to, subject, body string, extraHeaders ...string) {
 	c.t.Helper()
-	msg := "From: Remetente Teste <remetente@exemplo.test>\r\nTo: " + to + "\r\nSubject: " + subject +
+	from := "From: Remetente Teste <remetente@exemplo.test>"
+	rest := extraHeaders[:0:0]
+	for _, h := range extraHeaders {
+		if strings.HasPrefix(h, "From:") {
+			from = h
+		} else {
+			rest = append(rest, h)
+		}
+	}
+	extraHeaders = rest
+	msg := from + "\r\nTo: " + to + "\r\nSubject: " + subject +
 		"\r\nDate: " + time.Now().Format(time.RFC1123Z) + "\r\nMessage-ID: <" + secure.Token(8) + "@exemplo.test>\r\n"
 	for _, h := range extraHeaders {
 		msg += h + "\r\n"
@@ -647,4 +658,32 @@ func TestIT_CloseReleasesMailConnections(t *testing.T) {
 		apiCall(t, cl, "Mailbox/get", `{}`)
 		c.srv.Close()
 	}
+}
+
+// SEC-05: what looks deceptive about a sender reaches the interface both in
+// the message list and in the opened message.
+func TestIT_DeceptiveSenderIsMarked(t *testing.T) {
+	c := setupIT(t)
+	token := "tok" + secure.Token(6)
+	cl := c.login(c.user1, c.pass1)
+	c.deliver(c.user1, "Enganoso "+token, "corpo", `From: "seguranca@banco.example" <aviso@xn--bnco-53d.example>`)
+	c.deliver(c.user1, "Honesto "+token, "corpo")
+
+	check := func(where string, from any, wantWarn []any, wantASCII any) {
+		t.Helper()
+		a := from.([]any)[0].(map[string]any)
+		if !reflect.DeepEqual(a["warn"], any(wantWarn)) && !(len(wantWarn) == 0 && a["warn"] == nil) {
+			t.Errorf("%s: warn = %v, want %v", where, a["warn"], wantWarn)
+		}
+		if a["ascii"] != wantASCII {
+			t.Errorf("%s: ascii = %v, want %v", where, a["ascii"], wantASCII)
+		}
+	}
+	bad := waitFor(t, cl, "INBOX", "Enganoso "+token)
+	check("list", bad["from"], []any{"name-is-address", "lookalike"}, "aviso@xn--bnco-53d.example")
+	body := apiCall(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v}`, bad["id"]))
+	check("opened message", body["message"].(map[string]any)["from"], []any{"name-is-address", "lookalike"}, "aviso@xn--bnco-53d.example")
+
+	good := waitFor(t, cl, "INBOX", "Honesto "+token)
+	check("honest sender", good["from"], nil, nil)
 }
