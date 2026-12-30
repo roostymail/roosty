@@ -40,13 +40,32 @@ jobs:
           name: fuzz-crashers-${{ matrix.target }}
           path: server/**/testdata/fuzz/
 
+  # CI only runs these on pull requests and pushes, so a quiet main branch never
+  # learns about advisories published after its last commit.
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        working-directory: server
+      - name: npm audit
+        if: always()
+        run: npm audit --omit=dev --audit-level=high
+        working-directory: web
+
   # A failed night used to go unnoticed: nothing told anyone. This opens an
   # issue (or comments on the open one) so the failure shows up in the
   # repository. Details stay in the run; the issue only links to it.
   report:
     name: Report failure
-    needs: [fuzz]
-    if: always() && (needs.fuzz.result == 'failure' || inputs.test_report)
+    needs: [fuzz, audit]
+    if: always() && (contains(needs.*.result, 'failure') || inputs.test_report)
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -58,7 +77,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          IS_TEST: ${{ inputs.test_report && needs.fuzz.result != 'failure' }}
+          IS_TEST: ${{ inputs.test_report && !contains(needs.*.result, 'failure') }}
         run: |
           set -euo pipefail
           failed=$(gh run view "$RUN_ID" --json jobs \
