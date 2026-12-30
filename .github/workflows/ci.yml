@@ -46,6 +46,8 @@ jobs:
           go test ./internal/settings -run=^$ -fuzz=FuzzParsePrefs -fuzztime=30s
           go test ./internal/mail -run=^$ -fuzz=FuzzParse$ -fuzztime=30s
           go test ./internal/mail -run=^$ -fuzz=FuzzCleanFilename -fuzztime=20s
+          go test ./internal/mail -run=^$ -fuzz=FuzzHTMLToText -fuzztime=20s
+          go test ./internal/mail -run=^$ -fuzz=FuzzCheckAddress -fuzztime=20s
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
