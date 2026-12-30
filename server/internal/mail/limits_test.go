@@ -12,6 +12,10 @@ import (
 // generous: they catch quadratic behavior, not slow machines.
 func within(t *testing.T, name string, limit time.Duration, fn func()) {
 	t.Helper()
+	// The limits tell linear work (well under a second) from quadratic work
+	// (minutes to hours for these sizes), so they can be generous. Under the
+	// race detector the same linear work takes many times longer.
+	limit *= raceSlowdown
 	start := time.Now()
 	done := make(chan struct{})
 	go func() { fn(); close(done) }()
