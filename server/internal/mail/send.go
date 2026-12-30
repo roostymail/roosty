@@ -128,12 +128,18 @@ func Build(d Draft) ([]byte, []string, error) {
 		ah.SetFilename(a.Name)
 		w, err := mw.CreateAttachment(ah)
 		if err != nil {
-			f.Close()
+			_ = f.Close()
 			return nil, nil, err
 		}
-		_, _ = io.Copy(w, f)
-		f.Close()
-		_ = w.Close()
+		// A read that fails halfway must not send the attachment cut short.
+		_, err = io.Copy(w, f)
+		_ = f.Close()
+		if err == nil {
+			err = w.Close()
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("anexo %s: %w", a.Name, err)
+		}
 	}
 	if err := mw.Close(); err != nil {
 		return nil, nil, err

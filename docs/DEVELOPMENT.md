@@ -73,6 +73,15 @@ Put Roosty behind a reverse proxy with HTTPS in production (Traefik, Caddy or Ng
 make test
 ```
 
+## Security analysis
+
+`make sast` runs two checks that CI also runs on every pull request:
+
+- **gosec** (`make gosec`) reviews the Go code. A finding is fixed or, when it is a false alarm, marked on its line with `#nosec <rule> -- <reason>`. The reason is required.
+- **Semgrep** (`make semgrep`, needs Docker) runs the project's own rules in `scripts/semgrep/roosty.yml`. They are decisions of this codebase, each with one reviewed place where it is allowed, if any: no HTML written into the page, no code built from strings, no navigation to an address taken from data, no outbound HTTP request outside the image proxy client, no starting other programs, no SQL assembled from pieces, no values marked as safe HTML. Each rule has examples next to it (`roosty.ts`, `roosty.tsx`, `roosty.go`) that are checked before the scan. A new exception is a line in the rule's `paths.exclude` and needs a security review.
+
+Generic bug patterns are left to CodeQL, staticcheck and govulncheck.
+
 ## Container hardening
 
 The image runs as an unprivileged user on a distroless base without a shell. Both `docker-compose.yml` and the deployment example in [`deploy/compose.example.yml`](../deploy/compose.example.yml) add the rest:

@@ -72,7 +72,7 @@ func (s *Server) housekeeping() {
 		_ = filepath.WalkDir(filepath.Join(s.dataDir, "uploads"), func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() {
 				if info, err := d.Info(); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
-					_ = os.Remove(p)
+					_ = os.Remove(p) // #nosec G122 -- only this server writes to the uploads folder, and never links
 				}
 			}
 			return nil
@@ -88,7 +88,7 @@ func (s *Server) Close() { s.pool.Close() }
 
 func (s *Server) routes() {
 	m := http.NewServeMux()
-	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
 	m.HandleFunc("GET /api/branding", s.handleBranding)
 	m.HandleFunc("GET /branding/logo/{kind}", s.handleLogo)
 

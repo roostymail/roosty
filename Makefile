@@ -1,4 +1,4 @@
-.PHONY: web server test itest e2e check hooks dev up down
+.PHONY: web server test itest e2e check hooks dev up down gosec semgrep sast
 
 web:            ## Build the web app and copy it into the Go embed folder
 	cd web && npm ci && npm run build
@@ -15,6 +15,17 @@ check:          ## Check every tracked file for secrets and private data
 
 test:           ## Run the Go tests
 	cd server && go test ./...
+
+gosec:          ## Security review of the Go code (findings need a fix or a justified #nosec)
+	cd server && go run github.com/securego/gosec/v2/cmd/gosec@v2.31.0 -quiet ./...
+
+SEMGREP = docker run --rm -v "$(CURDIR):/src" -w /src semgrep/semgrep:1.189.0 semgrep scan --metrics=off
+
+semgrep:        ## Project rules (scripts/semgrep): check them against their examples, then scan the code
+	$(SEMGREP) --test scripts/semgrep
+	$(SEMGREP) --config scripts/semgrep/roosty.yml --error --quiet server web/src
+
+sast: gosec semgrep ## Both of the above
 
 itest:          ## Integration tests against GreenMail and Dovecot in Docker
 	docker compose -p roosty-itest -f deploy/test/compose.yml up -d
