@@ -500,3 +500,46 @@ func TestIT_MailboxNameInjectionRefused(t *testing.T) {
 	// the session must still work after the refused calls
 	apiCall(t, g, "Email/query", `{"mailbox":"INBOX"}`)
 }
+
+// SEC-17 against a real mail server: after logging in, reading, drafting,
+// failing calls and a dropped connection, the logs (debug level included) hold
+// no password, session cookie, subject or message text.
+func TestIT_LogsHaveNoSecrets(t *testing.T) {
+	logs := captureLogs(t)
+	c := setupIT(t)
+	subject := "AssuntoSecreto" + secure.Token(6)
+	body := "CorpoSecreto" + secure.Token(6)
+	draft := "RascunhoSecreto" + secure.Token(6)
+	wrong := "SenhaErrada" + secure.Token(6)
+
+	bad := newClient(t, c.base)
+	bad.do("POST", "/api/auth/login", fmt.Sprintf(`{"email":%q,"password":%q}`, c.user1, wrong), true)
+
+	cl := c.login(c.user1, c.pass1)
+	c.deliver(c.user1, subject, body)
+	m := waitFor(t, cl, "INBOX", subject)
+	apiCall(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v}`, m["id"]))
+	apiCall(t, cl, "Email/saveDraft", fmt.Sprintf(`{"subject":%q,"html":"<p>%s</p>"}`, draft, body))
+	// calls that fail and are logged at debug level
+	cl.do("POST", "/api", fmt.Sprintf(`{"calls":[["Email/query",{"mailbox":%q},"x"],["Email/body",{"mailbox":"INBOX","id":999999},"y"]]}`, "Pasta"+subject), true)
+	for _, ck := range cl.http.Jar.Cookies(func() *url.URL { u, _ := url.Parse(c.base); return u }()) {
+		if ck.Name == sessionCookie {
+			id, _, _ := strings.Cut(ck.Value, ".")
+			c.srv.pool.Drop(id)
+		}
+	}
+	apiCall(t, cl, "Mailbox/get", `{}`)
+
+	secrets := map[string]string{"password": c.pass1, "wrong password": wrong, "subject": subject, "message text": body, "draft subject": draft}
+	for k, v := range cookieValues(t, cl) {
+		secrets[k] = v
+		if id, _, ok := strings.Cut(v, "."); ok {
+			secrets[k+" (session id)"] = id
+		}
+	}
+	out := logs.String()
+	if !strings.Contains(out, "api method failed") {
+		t.Fatalf("the failing API calls were not logged, so this test saw nothing:\n%s", out)
+	}
+	assertNoSecrets(t, out, secrets)
+}

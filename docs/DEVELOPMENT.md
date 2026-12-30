@@ -85,3 +85,29 @@ The image runs as an unprivileged user on a distroless base without a shell. Bot
 | `security_opt: no-new-privileges:true` | A process can never gain more privileges than it started with |
 
 `scripts/check-hardening.sh` verifies a running container or a compose file. It runs in `make e2e` and in CI, so the browser walkthrough always exercises the app under these limits.
+
+## HTTP security headers
+
+Roosty sets these on every response, so a reverse proxy does not need to add them:
+
+| Header | Value | Why |
+|---|---|---|
+| `Content-Security-Policy` | own origin only, no inline scripts | Scripts from an email or another site never run |
+| `Cross-Origin-Opener-Policy` | `same-origin` | Other sites cannot keep a reference to a Roosty window |
+| `Cross-Origin-Resource-Policy` | `same-origin` | Other sites cannot load Roosty responses as images, scripts or frames |
+| `Cross-Origin-Embedder-Policy` | `require-corp` | Roosty only loads resources that opted in; remote images go through its own proxy |
+| `Cache-Control` | `no-store` on the API | Mail data is never kept by the browser or a proxy. Attachments and images use a `private` cache |
+| `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Permissions-Policy` | strict values | No sniffing, no referrer, no framing by other sites, no device access |
+
+One header belongs to the reverse proxy, because only it knows that the site is served over HTTPS: **HSTS**. Add it there once HTTPS works on the final domain:
+
+```
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+```
+
+With Caddy that is `header Strict-Transport-Security "max-age=31536000; includeSubDomains"`; with nginx, `add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;`.
+
+## Logs
+
+Logs never contain passwords, session cookies, message subjects or message content. Two tests keep it that way: one runs the real flows with every log line captured and searches for the secrets it used, the other reviews every logging call in the source. The only secret printed on purpose is the first-run setup code, once, so the operator can read it.
+
