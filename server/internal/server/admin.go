@@ -1,6 +1,7 @@
 package server
 
 import (
+	"sync"
 	"context"
 	"io"
 	"net/http"
@@ -96,7 +97,7 @@ func (s *Server) checkSetupToken(w http.ResponseWriter, r *http.Request, token s
 		jsonError(w, http.StatusGone, "a configuração inicial já foi concluída")
 		return false
 	}
-	if !s.limiter.allow("setup:"+clientIP(r), 15, 10*time.Minute) {
+	if !s.limiter.allow("setup:"+s.clientIP(r), 15, 10*time.Minute) {
 		jsonError(w, http.StatusTooManyRequests, "muitas tentativas")
 		return false
 	}
@@ -199,15 +200,29 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "dados inválidos")
 		return
 	}
-	if !s.limiter.allow("admin:"+clientIP(r), 10, 15*time.Minute) {
+	ip := s.clientIP(r)
+	username := strings.TrimSpace(req.Username)
+	pair := "adminfail:" + strings.ToLower(username) + "|" + ip
+	if s.tooEarly(w, pair) {
+		return
+	}
+	if !s.limiter.allow("admin:"+ip, 10, 15*time.Minute) {
 		jsonError(w, http.StatusTooManyRequests, "muitas tentativas. Aguarde 15 minutos.")
 		return
 	}
-	a, err := s.st.AdminByUsername(strings.TrimSpace(req.Username))
-	if err != nil || !secure.CheckPassword(a.PasswordHash, req.Password) {
+	// An unknown name is checked against a throwaway hash, so it costs the
+	// same time as a known one and the clock does not tell which names exist.
+	a, err := s.st.AdminByUsername(username)
+	hash := dummyPasswordHash()
+	if err == nil {
+		hash = a.PasswordHash
+	}
+	if ok := checkPassword(hash, req.Password); !ok || err != nil {
+		s.limiter.fail(pair)
 		jsonError(w, http.StatusUnauthorized, "usuário ou senha incorretos")
 		return
 	}
+	s.limiter.reset(pair)
 	if err := s.startAdminSession(w, r, a.ID); err != nil {
 		jsonError(w, http.StatusInternalServerError, "erro interno")
 		return
@@ -359,4 +374,17 @@ func (s *Server) setLogo(kind string, on bool) {
 	}
 	cfg.Branding.Logos = out
 	_ = s.cfg.Save(cfg)
+}
+
+// checkPassword is a variable so tests can count calls.
+var checkPassword = secure.CheckPassword
+
+var dummyHash struct {
+	once sync.Once
+	hash string
+}
+
+func dummyPasswordHash() string {
+	dummyHash.once.Do(func() { dummyHash.hash = secure.HashPassword(secure.Token(18)) })
+	return dummyHash.hash
 }

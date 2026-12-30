@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -25,6 +26,21 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// envInt reads a whole number between min and max from the environment. Unset
+// gives zero, which the server reads as "use the default"; anything else that
+// is not a number in range stops the start, so a typo is not silently ignored.
+func envInt(key string, min, max int) (int, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < min || n > max {
+		return 0, fmt.Errorf("%s must be a whole number between %d and %d, got %q", key, min, max, v)
+	}
+	return n, nil
 }
 
 func main() {
@@ -61,7 +77,19 @@ func run(listen string) error {
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(st, cfg, server.Options{DataDir: dataDir, Web: web.FS(), Version: version, SetupToken: os.Getenv("ROOSTY_SETUP_TOKEN")})
+	opts := server.Options{DataDir: dataDir, Web: web.FS(), Version: version, SetupToken: os.Getenv("ROOSTY_SETUP_TOKEN")}
+	if opts.LoginMaxPerIP, err = envInt("ROOSTY_LOGIN_MAX_PER_IP", 1, 100000); err != nil {
+		return err
+	}
+	if opts.LoginMaxPerAccount, err = envInt("ROOSTY_LOGIN_MAX_PER_ACCOUNT", 1, 100000); err != nil {
+		return err
+	}
+	if v := os.Getenv("ROOSTY_TRUSTED_PROXIES"); v == "0" {
+		opts.ProxyHops = -1 // never read X-Forwarded-For
+	} else if opts.ProxyHops, err = envInt("ROOSTY_TRUSTED_PROXIES", 1, 10); err != nil {
+		return err
+	}
+	srv, err := server.New(st, cfg, opts)
 	if err != nil {
 		return err
 	}

@@ -71,6 +71,11 @@ func (s *Server) resolveSession(r *http.Request) (*userCtx, error) {
 	return &userCtx{sessionID: sess.ID, creds: mail.Creds{Email: sess.Email, Password: string(pw)}}, nil
 }
 
+// loginRefused is the one answer for every login that is not accepted because
+// of who is asking: wrong password, unknown mailbox, address not allowed,
+// account blocked.
+const loginRefused = "email ou senha incorretos"
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email    string `json:"email"`
@@ -82,8 +87,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(req.Email))
-	ip := clientIP(r)
-	if !s.limiter.allow("ip:"+ip, 20, 10*time.Minute) || !s.limiter.allow("user:"+email, 8, 10*time.Minute) {
+	ip := s.clientIP(r)
+	// Failures are counted per account and address together, so someone
+	// guessing a password from elsewhere does not delay the owner.
+	pair := "fail:" + email + "|" + ip
+	if s.tooEarly(w, pair) {
+		return
+	}
+	if !s.limiter.allow("ip:"+ip, s.loginMaxPerIP, loginWindow) || !s.limiter.allow("user:"+email, s.loginMaxPerAccount, loginWindow) {
 		jsonError(w, http.StatusTooManyRequests, "muitas tentativas. Aguarde alguns minutos e tente de novo.")
 		return
 	}
@@ -93,13 +104,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.cfg.Get()
 	if !cfg.Allowed(email) || s.st.IsBlocked(email) {
-		jsonError(w, http.StatusForbidden, "este endereço não tem acesso a este webmail")
+		// Same answer, and about the same time, as a wrong password: the
+		// login form must not tell who has an account here.
+		s.limiter.fail(pair)
+		s.sleep(s.deniedDelay())
+		jsonError(w, http.StatusUnauthorized, loginRefused)
 		return
 	}
+	started := time.Now()
 	c, err := mail.Login(cfg.Mail, mail.Creds{Email: email, Password: req.Password}, nil)
 	if err != nil {
 		if errors.Is(err, mail.ErrAuth) {
-			jsonError(w, http.StatusUnauthorized, "email ou senha incorretos")
+			s.noteAuthLatency(time.Since(started))
+			s.limiter.fail(pair)
+			jsonError(w, http.StatusUnauthorized, loginRefused)
 		} else {
 			slog.Error("imap login", "err", err)
 			jsonError(w, http.StatusBadGateway, "não foi possível conectar ao servidor de email")
@@ -109,6 +127,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	_ = c.Logout().Wait()
 	_ = c.Close()
 	s.limiter.reset("user:" + email)
+	s.limiter.reset(pair)
 
 	key := secure.RandomBytes(32)
 	sealed, err := secure.Seal(key, []byte(req.Password))

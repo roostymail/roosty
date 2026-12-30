@@ -6,12 +6,11 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/roostymail/roosty/server/internal/mail"
@@ -31,6 +30,10 @@ type Server struct {
 	setupToken string
 	limiter    *limiter
 	mux        *http.ServeMux
+
+	loginMaxPerIP, loginMaxPerAccount, proxyHops int
+	sleep                                        func(time.Duration) // replaced in tests
+	authLatency                                  atomic.Int64        // typical duration of a refused mail login, in nanoseconds
 }
 
 type Options struct {
@@ -38,10 +41,19 @@ type Options struct {
 	Web        fs.FS
 	Version    string
 	SetupToken string
+	// Login attempts accepted in 10 minutes from one address and for one
+	// account. Zero means the default.
+	LoginMaxPerIP      int
+	LoginMaxPerAccount int
+	// ProxyHops is the number of reverse proxies in front of Roosty that add
+	// to X-Forwarded-For. Zero means the default (1); negative means none, and
+	// the header is then never read.
+	ProxyHops int
 }
 
 func New(st *store.Store, cfg *settings.Manager, o Options) (*Server, error) {
-	s := &Server{st: st, cfg: cfg, dataDir: o.DataDir, web: o.Web, version: o.Version, limiter: newLimiter()}
+	s := &Server{st: st, cfg: cfg, dataDir: o.DataDir, web: o.Web, version: o.Version, limiter: newLimiter(), sleep: time.Sleep}
+	s.loginMaxPerIP, s.loginMaxPerAccount, s.proxyHops = orDefault(o.LoginMaxPerIP, DefaultLoginMaxPerIP), orDefault(o.LoginMaxPerAccount, DefaultLoginMaxPerAccount), orDefault(o.ProxyHops, 1)
 	var secret string
 	if err := st.GetJSON("secret", &secret); err != nil {
 		secret = secure.Token(32)
@@ -142,13 +154,6 @@ func readJSON(r *http.Request, v any) error {
 	return settings.DecodeStrict(r.Body, 2<<20, v)
 }
 
-func clientIP(r *http.Request) string {
-	if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
-		return strings.TrimSpace(strings.Split(xf, ",")[0])
-	}
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return host
-}
 
 func isHTTPS(r *http.Request) bool {
 	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
@@ -185,40 +190,6 @@ func (s *Server) secureHeaders(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// ---------- rate limiting ----------
-
-type limiter struct {
-	mu   sync.Mutex
-	hits map[string][]time.Time
-}
-
-func newLimiter() *limiter { return &limiter{hits: map[string][]time.Time{}} }
-
-// allow returns false when key exceeded max attempts within window.
-func (l *limiter) allow(key string, max int, window time.Duration) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	list := l.hits[key][:0]
-	for _, t := range l.hits[key] {
-		if now.Sub(t) < window {
-			list = append(list, t)
-		}
-	}
-	if len(list) >= max {
-		l.hits[key] = list
-		return false
-	}
-	l.hits[key] = append(list, now)
-	return true
-}
-
-func (l *limiter) reset(key string) {
-	l.mu.Lock()
-	delete(l.hits, key)
-	l.mu.Unlock()
 }
 
 var errUnauthorized = errors.New("unauthorized")
