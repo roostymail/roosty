@@ -1,0 +1,42 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":semanticCommits"],
+  "commitBody": "Signed-off-by: {{{gitAuthor}}}",
+  "minimumReleaseAge": "3 days",
+  "prConcurrentLimit": 5,
+  "osvVulnerabilityAlerts": true,
+  "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "One pull request per ecosystem for minor and patch updates; majors come one by one",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "Go dependencies"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "npm dependencies"
+    },
+    {
+      "matchManagers": ["github-actions", "dockerfile", "docker-compose"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "CI and Docker images"
+    },
+    {
+      "description": "Keep the go directive current: CI builds with the version in go.mod, so standard library fixes arrive through it",
+      "matchDatasources": ["golang-version"],
+      "rangeStrategy": "bump"
+    },
+    {
+      "description": "go-imap v2 is a beta pinned on purpose; it is upgraded by hand with the integration matrix",
+      "matchPackageNames": ["github.com/emersion/go-imap/v2"],
+      "enabled": false
+    },
+    {
+      "description": "Runners stay on ubuntu-24.04 until the planned migration",
+      "matchDatasources": ["github-runners"],
+      "enabled": false
+    }
+  ]
+}
