@@ -51,6 +51,20 @@ jobs:
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
+  sast:
+    name: Security analysis (gosec, Semgrep)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: gosec
+        run: make gosec
+      - name: Semgrep (project rules and their examples)
+        run: make semgrep
+
   integration:
     name: Integration (${{ matrix.server }})
     runs-on: ubuntu-24.04

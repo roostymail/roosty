@@ -148,6 +148,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "erro interno")
 		return
 	}
+	// #nosec G124 -- Secure follows the request: on for HTTPS, off only for plain HTTP in development
 	ck := &http.Cookie{Name: sessionCookie, Value: sess.ID + "." + secure.EncodeKey(key), Path: "/", HttpOnly: true,
 		Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode}
 	if req.Remember {
@@ -162,6 +163,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		_ = s.st.DeleteSession(u.sessionID)
 		s.pool.Drop(u.sessionID)
 	}
+	// #nosec G124 -- same attributes as the cookie it clears
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

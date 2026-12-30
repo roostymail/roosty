@@ -41,6 +41,7 @@ func (s *Server) startAdminSession(w http.ResponseWriter, r *http.Request, admin
 	if err := s.st.CreateAdminSession(id, adminID, 8*time.Hour); err != nil {
 		return err
 	}
+	// #nosec G124 -- Secure follows the request: on for HTTPS, off only for plain HTTP in development
 	http.SetCookie(w, &http.Cookie{Name: adminCookie, Value: id, Path: "/", HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode, MaxAge: 8 * 3600})
 	return nil
 }
@@ -233,6 +234,7 @@ func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(adminCookie); err == nil {
 		_ = s.st.DeleteAdminSession(c.Value)
 	}
+	// #nosec G124 -- same attributes as the cookie it clears
 	http.SetCookie(w, &http.Cookie{Name: adminCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

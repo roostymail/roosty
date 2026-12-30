@@ -145,3 +145,15 @@ func TestBuild_AcceptsNormalReply(t *testing.T) {
 		t.Errorf("In-Reply-To missing:\n%s", msg[:400])
 	}
 }
+
+// An attachment that cannot be read to the end must stop the message, not go
+// out cut short. A folder opens without error and fails on the first read.
+func TestBuild_UnreadableAttachmentIsAnError(t *testing.T) {
+	d := draft()
+	d.Attachments = []OutgoingAttachment{{Name: "relatorio.pdf", Type: "application/pdf", Path: t.TempDir()}}
+	if msg, _, err := Build(d); err == nil {
+		t.Errorf("Build sent %d bytes with an attachment it could not read", len(msg))
+	} else if !strings.Contains(err.Error(), "relatorio.pdf") {
+		t.Errorf("the error does not name the attachment: %v", err)
+	}
+}

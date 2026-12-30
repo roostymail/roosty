@@ -34,7 +34,7 @@ func (s *Server) fetchParsed(r *http.Request) (*mail.Parsed, error) {
 	var p *mail.Parsed
 	err = s.pool.Do(u.sessionID, u.creds, func(sess *mail.Session) error {
 		var e error
-		p, e = sess.Message(r.URL.Query().Get("m"), uint32(id), false)
+		p, e = sess.Message(r.URL.Query().Get("m"), uint32(id), false) // #nosec G115 -- ParseUint above was asked for 32 bits
 		return e
 	})
 	return p, err
@@ -107,6 +107,7 @@ func (s *Server) handleInline(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", a.Type)
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	// #nosec G705 -- inlineAllowed lets only safe image types through, and the response is sandboxed with nosniff
 	_, _ = w.Write(a.Data())
 }
 
@@ -137,13 +138,15 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := secure.Token(12)
-	out, err := os.Create(filepath.Join(dir, id))
+	out, err := os.Create(filepath.Join(dir, id)) // #nosec G304 -- the folder is the session's own and the name a random token made here
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "erro ao salvar")
 		return
 	}
 	n, err := io.Copy(out, io.LimitReader(f, maxUpload+1))
-	out.Close()
+	if cerr := out.Close(); err == nil {
+		err = cerr // a failed close can mean the file is incomplete on disk
+	}
 	if err != nil || n > maxUpload {
 		_ = os.Remove(filepath.Join(dir, id))
 		jsonError(w, http.StatusRequestEntityTooLarge, "arquivo maior que 25 MB")
@@ -151,7 +154,11 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	meta := uploadMeta{ID: id, Name: mail.CleanFilename(hdr.Filename), Type: hdr.Header.Get("Content-Type"), Size: n}
 	raw, _ := json.Marshal(meta)
-	_ = os.WriteFile(filepath.Join(dir, id+".json"), raw, 0o600)
+	if err := os.WriteFile(filepath.Join(dir, id+".json"), raw, 0o600); err != nil {
+		_ = os.Remove(filepath.Join(dir, id))
+		jsonError(w, http.StatusInternalServerError, "erro ao salvar")
+		return
+	}
 	writeJSON(w, http.StatusOK, meta)
 }
 
@@ -181,7 +188,7 @@ func (s *Server) loadUpload(sessionID, id string) (mail.OutgoingAttachment, erro
 	if err != nil {
 		return mail.OutgoingAttachment{}, err
 	}
-	raw, err := os.ReadFile(metaPath)
+	raw, err := os.ReadFile(metaPath) // #nosec G304 -- uploadPath accepts only IDs shaped like the tokens made here
 	if err != nil {
 		return mail.OutgoingAttachment{}, fmt.Errorf("anexo expirou, envie de novo")
 	}
