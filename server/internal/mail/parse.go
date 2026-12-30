@@ -73,7 +73,7 @@ func addrList(h gomail.Header, key string) []Address {
 	}
 	out := make([]Address, 0, len(list))
 	for _, a := range list {
-		out = append(out, Address{Name: a.Name, Email: a.Address})
+		out = append(out, checkAddress(Address{Name: a.Name, Email: a.Address}))
 	}
 	return out
 }

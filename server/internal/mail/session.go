@@ -31,6 +31,11 @@ type Mailbox struct {
 type Address struct {
 	Name  string `json:"name,omitempty"`
 	Email string `json:"email"`
+	// ASCII is the address with its domain in punycode, set when the domain
+	// uses international characters, so the interface can show what it really is.
+	ASCII string `json:"ascii,omitempty"`
+	// Warn lists what looks deceptive about this sender (Warn* constants).
+	Warn []string `json:"warn,omitempty"`
 }
 
 type Summary struct {
@@ -247,7 +252,7 @@ func toUIDSet(ids []uint32) imap.UIDSet {
 func addrs(list []imap.Address) []Address {
 	out := make([]Address, 0, len(list))
 	for _, a := range list {
-		out = append(out, Address{Name: a.Name, Email: a.Addr()})
+		out = append(out, checkAddress(Address{Name: a.Name, Email: a.Addr()}))
 	}
 	return out
 }

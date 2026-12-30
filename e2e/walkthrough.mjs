@@ -109,6 +109,18 @@ await step('anexo perigoso pede confirmação', async () => {
   const href = await page.$eval('.att-warning a', (a) => a.getAttribute('href'))
   if (!/^\/api\/attachment\?/.test(href)) throw new Error('confirmação sem link de download: ' + href)
 })
+await step('remetente enganoso é avisado', async () => {
+  const row = await page.$$eval('.row', (rows) => rows.find((r) => r.textContent.includes('Confirme seus dados'))?.querySelector('.row-from')?.textContent)
+  if (row !== 'aviso@xn--bnco-53d.example') throw new Error('a lista mostra o nome falso do remetente: ' + row)
+  await clickText('.row', 'Confirme seus dados'); await wait(1000)
+  const shown = await page.$eval('.sender-info b', (e) => e.textContent)
+  if (shown !== 'aviso@xn--bnco-53d.example') throw new Error('o leitor destaca o nome falso: ' + shown)
+  const warning = await page.$eval('.sender-warning', (e) => e.textContent)
+  if (!/endereço diferente/.test(warning) || !/imitar/.test(warning)) throw new Error('aviso incompleto: ' + warning)
+  await shot('14c-remetente-enganoso')
+  await clickText('.row', 'Ana Ribeiro'); await wait(800)
+  if (await page.$('.sender-warning')) throw new Error('remetente honesto recebeu aviso')
+})
 await step('responder', async () => {
   await clickText('.row', 'Ana Ribeiro'); await wait(800)
   await clickText('.reader-actions button', 'Responder')
