@@ -67,3 +67,13 @@ func TestDialSMTP_RefusesPlaintextOutsideDevMode(t *testing.T) {
 		t.Error("a plaintext SMTP connection was opened outside dev mode")
 	}
 }
+
+func TestPool_CloseForgetsEveryConnection(t *testing.T) {
+	p := NewPool(func() settings.MailServer { return settings.MailServer{} })
+	p.conns["a"], p.conns["b"] = &conn{}, &conn{}
+	p.Close()
+	if len(p.conns) != 0 {
+		t.Errorf("%d connections left after Close", len(p.conns))
+	}
+	p.Close() // closing twice is harmless
+}

@@ -3,7 +3,6 @@ package mail
 import (
 	"bytes"
 	"encoding/base64"
-	"html"
 	"io"
 	"mime/quotedprintable"
 	"regexp"
@@ -15,9 +14,25 @@ import (
 	"github.com/emersion/go-message"
 	"github.com/emersion/go-message/charset"
 	gomail "github.com/emersion/go-message/mail"
+	xhtml "golang.org/x/net/html"
 )
 
 const maxPartSize = 30 << 20
+
+// Limits that keep one hostile message from exhausting memory or processor.
+// A message over a limit is still shown, without what exceeds it, and marked
+// as truncated.
+const (
+	maxMIMEDepth = 20   // multipart containers inside one another
+	maxMIMEParts = 1000 // text parts and attachments in one message
+	maxParseTime = 10 * time.Second
+)
+
+// MaxMessageSize is the largest message, in bytes as stored on the mail
+// server, that is fetched and parsed. Bigger than what providers accept, so in
+// practice only a hostile or broken message reaches it. A variable so tests
+// can lower it.
+var MaxMessageSize int64 = 50 << 20
 
 type Attachment struct {
 	Index     int    `json:"index"`
@@ -46,6 +61,9 @@ type Parsed struct {
 	HTML        string       `json:"-"`
 	Attachments []Attachment `json:"attachments"`
 	Flagged     bool         `json:"flagged"`
+	// Truncated is set when part of the message was left out because it
+	// exceeded a size, nesting, part count or time limit.
+	Truncated bool `json:"truncated"`
 }
 
 func addrList(h gomail.Header, key string) []Address {
@@ -65,26 +83,98 @@ func stripBOM(b []byte) string {
 	return string(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
 }
 
-func readLimited(r io.Reader) []byte {
-	b, _ := io.ReadAll(io.LimitReader(r, maxPartSize))
-	return b
+// readLimited reads at most limit bytes and reports whether there was more.
+func readLimited(r io.Reader, limit int64) ([]byte, bool) {
+	b, _ := io.ReadAll(io.LimitReader(r, limit+1))
+	if int64(len(b)) > limit {
+		return b[:limit], true
+	}
+	return b, false
 }
 
-// Parse reads a full message. Unknown charsets are tolerated.
+// partWalker yields the non-multipart parts of a message in order, like
+// go-message's mail.Reader, but refuses to go deeper than maxMIMEDepth
+// containers: the part that would exceed it is skipped whole.
+type partWalker struct {
+	stack   []message.MultipartReader
+	skipped bool
+}
+
+func newPartWalker(e *message.Entity) *partWalker {
+	mr := e.MultipartReader()
+	if mr == nil {
+		// A message with a single body: treat it as a container with one part.
+		var h message.Header
+		h.Set("Content-Type", "multipart/mixed")
+		me, _ := message.NewMultipart(h, []*message.Entity{e})
+		mr = me.MultipartReader()
+	}
+	return &partWalker{stack: []message.MultipartReader{mr}}
+}
+
+func (w *partWalker) next() (*gomail.Part, error) {
+	for len(w.stack) > 0 {
+		part, err := w.stack[len(w.stack)-1].NextPart()
+		if err == io.EOF {
+			w.stack = w.stack[:len(w.stack)-1]
+			continue
+		} else if err != nil && !message.IsUnknownCharset(err) {
+			return nil, err
+		}
+		if mr := part.MultipartReader(); mr != nil {
+			if len(w.stack) >= maxMIMEDepth {
+				w.skipped = true // the container above discards it on its next read
+				continue
+			}
+			w.stack = append(w.stack, mr)
+			continue
+		}
+		mp := &gomail.Part{Body: part.Body}
+		t, _, _ := part.Header.ContentType()
+		disp, _, _ := part.Header.ContentDisposition()
+		if disp == "inline" || (disp != "attachment" && strings.HasPrefix(t, "text/")) {
+			mp.Header = &gomail.InlineHeader{Header: part.Header}
+		} else {
+			mp.Header = &gomail.AttachmentHeader{Header: part.Header}
+		}
+		return mp, err
+	}
+	return nil, io.EOF
+}
+
+// Parse reads a full message. Unknown charsets are tolerated. Whatever exceeds
+// the limits at the top of this file is left out and Truncated is set.
 func Parse(r io.Reader) (*Parsed, error) {
-	mr, err := gomail.CreateReader(r)
+	src := &io.LimitedReader{R: r, N: MaxMessageSize + 1}
+	e, err := message.Read(src)
 	if err != nil && !message.IsUnknownCharset(err) {
 		return nil, err
 	}
-	h := mr.Header
+	h := gomail.Header{Header: e.Header}
 	p := &Parsed{From: addrList(h, "From"), To: addrList(h, "To"), Cc: addrList(h, "Cc"), ReplyTo: addrList(h, "Reply-To"), Attachments: []Attachment{}}
 	p.Subject, _ = h.Subject()
 	p.Date, _ = h.Date()
 	p.MessageID = h.Get("Message-Id")
 	p.References = strings.TrimSpace(h.Get("References"))
+
+	deadline := time.Now().Add(maxParseTime)
+	budget := MaxMessageSize // decoded bytes this message may keep in memory
+	read := func(body io.Reader) []byte {
+		data, cut := readLimited(body, min(maxPartSize, budget))
+		budget -= int64(len(data))
+		if cut {
+			p.Truncated = true
+		}
+		return data
+	}
+	w := newPartWalker(e)
 	idx := 0
 	for {
-		part, err := mr.NextPart()
+		if idx >= maxMIMEParts || budget <= 0 || time.Now().After(deadline) {
+			p.Truncated = true
+			break
+		}
+		part, err := w.next()
 		if err == io.EOF {
 			break
 		}
@@ -102,13 +192,13 @@ func Parse(r io.Reader) (*Parsed, error) {
 			cid := strings.Trim(ph.Get("Content-Id"), "<> ")
 			switch {
 			case ct == "text/plain" && p.Text == "":
-				p.Text = stripBOM(readLimited(part.Body))
+				p.Text = stripBOM(read(part.Body))
 			case ct == "text/html" && p.HTML == "":
-				p.HTML = stripBOM(readLimited(part.Body))
+				p.HTML = stripBOM(read(part.Body))
 			case strings.HasPrefix(ct, "text/"):
-				_ = readLimited(part.Body)
+				// an extra text part: skipped, the walker discards its body
 			default:
-				data := readLimited(part.Body)
+				data := read(part.Body)
 				name := params["name"]
 				if name == "" && cid != "" {
 					name = cid
@@ -125,11 +215,14 @@ func Parse(r io.Reader) (*Parsed, error) {
 			if name == "" {
 				name = "anexo-" + strconv.Itoa(idx)
 			}
-			data := readLimited(part.Body)
+			data := read(part.Body)
 			cid := strings.Trim(ph.Get("Content-Id"), "<> ")
 			name = CleanFilename(name)
 			p.Attachments = append(p.Attachments, Attachment{Index: idx, Name: name, Type: ct, Size: len(data), ContentID: cid, Dangerous: DangerousAttachment(name, ct), data: data})
 		}
+	}
+	if w.skipped || src.N <= 0 {
+		p.Truncated = true
 	}
 	return p, nil
 }
@@ -148,25 +241,74 @@ func (p *Parsed) Part(index int, cid string) *Attachment {
 func (a *Attachment) Data() []byte { return a.data }
 
 var (
-	reTags   = regexp.MustCompile(`(?s)<(script|style|head)[^>]*>.*?</(script|style|head)>|<[^>]+>`)
-	reSpaces = regexp.MustCompile(`\s+`)
-	reQuote  = regexp.MustCompile(`(?m)^>.*$`)
+	reSpaces   = regexp.MustCompile(`\s+`)
+	reQuote    = regexp.MustCompile(`(?m)^>.*$`)
+	reNewlines = regexp.MustCompile(`\n{3,}`)
 )
 
+// Tags whose end starts a new line in the plain-text version.
+var lineEnd = map[string]bool{"p": true, "div": true, "li": true, "tr": true, "td": true, "table": true, "blockquote": true,
+	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true}
+
 // HTMLToText makes a rough plain-text version of HTML.
+//
+// It reads the HTML once with a tokenizer, so the time grows in line with the
+// size of the input. The regular expressions it replaced took quadratic time on
+// input such as thousands of unclosed <style> tags: one hostile message could
+// keep a processor busy for minutes.
 func HTMLToText(s string) string {
-	s = regexp.MustCompile(`(?i)<br\s*/?>|</p>|</div>|</li>|</tr>|</td>|</h[1-6]>|</table>|</blockquote>`).ReplaceAllString(s, "\n")
-	s = reTags.ReplaceAllString(s, "")
-	s = html.UnescapeString(s)
-	lines := strings.Split(s, "\n")
+	z := xhtml.NewTokenizer(strings.NewReader(s))
+	var b strings.Builder
+	b.Grow(len(s))
+	inHead, raw := false, false // inside <head>; right after <script> or <style>
+loop:
+	for {
+		switch z.Next() {
+		case xhtml.ErrorToken:
+			break loop
+		case xhtml.TextToken:
+			if !inHead && !raw {
+				b.Write(z.Text())
+			}
+		case xhtml.StartTagToken, xhtml.SelfClosingTagToken:
+			name, _ := z.TagName()
+			raw = false
+			switch string(name) {
+			case "head":
+				inHead = true
+			case "body":
+				inHead = false
+			case "script", "style":
+				raw = true // the tokenizer hands their content over as one text token
+			case "br":
+				b.WriteByte('\n')
+			}
+		case xhtml.EndTagToken:
+			name, _ := z.TagName()
+			raw = false
+			if string(name) == "head" {
+				inHead = false
+			} else if lineEnd[string(name)] && !inHead {
+				b.WriteByte('\n')
+			}
+		}
+	}
+	lines := strings.Split(b.String(), "\n")
 	for i, l := range lines {
 		lines[i] = strings.TrimSpace(reSpaces.ReplaceAllString(l, " "))
 	}
-	return strings.TrimSpace(regexp.MustCompile(`\n{3,}`).ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
+	return strings.TrimSpace(reNewlines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
 }
+
+// maxPreviewInput bounds what a preview is computed from. Servers that support
+// partial fetch send about 3 KB; the others send the whole text part.
+const maxPreviewInput = 64 << 10
 
 // previewText decodes a possibly truncated text part into a short preview.
 func previewText(raw []byte, p previewPart) string {
+	if len(raw) > maxPreviewInput {
+		raw = raw[:maxPreviewInput]
+	}
 	var r io.Reader = bytes.NewReader(raw)
 	switch p.encoding {
 	case "base64":
