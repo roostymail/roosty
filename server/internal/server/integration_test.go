@@ -115,6 +115,7 @@ func setupIT(t *testing.T) *itCtx {
 	}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
+	t.Cleanup(srv.Close) // or the mail server's per-user connection limit fills up across tests
 	ctx.base, ctx.srv = ts.URL, srv
 	return ctx
 }
@@ -633,5 +634,17 @@ func TestIT_PartBombOpensTruncated(t *testing.T) {
 	}
 	if text, _ := msg["text"].(string); !strings.Contains(text, "corpo visivel") {
 		t.Errorf("the body before the excess was lost: %q", text)
+	}
+}
+
+// Closing a server must give its IMAP connections back. Mail servers limit
+// connections per user (Dovecot: 10 by default), so without it this test, and
+// a long test run, end in refused logins.
+func TestIT_CloseReleasesMailConnections(t *testing.T) {
+	for i := 0; i < 14; i++ {
+		c := setupIT(t)
+		cl := c.login(c.user1, c.pass1)
+		apiCall(t, cl, "Mailbox/get", `{}`)
+		c.srv.Close()
 	}
 }

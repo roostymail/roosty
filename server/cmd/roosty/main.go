@@ -73,6 +73,7 @@ func run(listen string) error {
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = hs.Shutdown(sctx)
+		srv.Close()
 	}()
 	if settings.DevMode() {
 		slog.Warn("development mode is on (ROOSTY_DEV=true): unencrypted mail servers are allowed. Do not use in production")

@@ -82,6 +82,10 @@ func (s *Server) housekeeping() {
 
 func (s *Server) Handler() http.Handler { return s.secureHeaders(s.mux) }
 
+// Close releases what the server holds outside the process: its connections
+// to the mail server.
+func (s *Server) Close() { s.pool.Close() }
+
 func (s *Server) routes() {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })

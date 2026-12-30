@@ -71,6 +71,24 @@ func (p *Pool) janitor() {
 	}
 }
 
+// Close closes every connection. Mail servers limit connections per user, so
+// they must be given back when the server stops. The pool stays usable: a
+// later call opens a new connection.
+func (p *Pool) Close() {
+	p.mu.Lock()
+	conns := p.conns
+	p.conns = map[string]*conn{}
+	p.mu.Unlock()
+	for _, cn := range conns {
+		cn.mu.Lock()
+		if cn.c != nil {
+			_ = cn.c.Close()
+			cn.c = nil
+		}
+		cn.mu.Unlock()
+	}
+}
+
 // Drop closes the connection of a session (logout, revoked session).
 func (p *Pool) Drop(sessionID string) {
 	p.mu.Lock()
