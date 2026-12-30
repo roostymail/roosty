@@ -110,6 +110,7 @@ func (p *Pool) Drop(sessionID string) {
 var ErrPlaintext = errors.New("conexão sem criptografia recusada: use tls ou starttls (security none exige ROOSTY_DEV=true)")
 
 func tlsConfig(host string, skip bool) *tls.Config {
+	// #nosec G402 -- skipping verification is an explicit setting of the administrator, for test servers
 	return &tls.Config{ServerName: host, InsecureSkipVerify: skip, MinVersion: tls.VersionTLS12}
 }
 

@@ -1,0 +1,136 @@
+# Project rules for Semgrep: things this codebase decided never to do, or to do
+# in one reviewed place only. Generic bug patterns are left to CodeQL, gosec
+# and staticcheck. `make semgrep` first checks the rules against the examples
+# next to this file (roosty.ts, roosty.tsx, roosty.go) and then scans the code.
+rules:
+  - id: roosty-html-sink
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      HTML is written into the page here. Email content is hostile: build the
+      interface with JSX and text nodes instead. The only reviewed exceptions
+      are the static icons (Icon.tsx), the sandboxed message frame (Reader.tsx)
+      and the composer, which sanitizes quoted mail first (Composer.tsx). A new
+      exception needs a security review and an entry in scripts/semgrep/roosty.yml.
+    pattern-either:
+      - pattern: $EL.innerHTML = $X
+      - pattern: $EL.innerHTML += $X
+      - pattern: $EL.outerHTML = $X
+      - pattern: $EL.srcdoc = $X
+      - pattern: $EL.insertAdjacentHTML(...)
+      - pattern: document.write(...)
+      - pattern: document.writeln(...)
+      - pattern: $R.createContextualFragment(...)
+      - pattern: <$TAG ... innerHTML={$X} ... />
+      - pattern: <$TAG ... innerHTML={$X} ...>...</$TAG>
+      - pattern: <$TAG ... srcdoc={$X} ... />
+      - pattern: <$TAG ... srcdoc={$X} ...>...</$TAG>
+    paths:
+      exclude:
+        - /web/src/components/Icon.tsx
+        - /web/src/pages/mail/Reader.tsx
+        - /web/src/pages/mail/Composer.tsx
+
+  - id: roosty-dynamic-code
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      Code is built from a string here. The Content-Security-Policy of the app
+      forbids it and nothing in Roosty needs it.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+      - pattern: setTimeout("...", ...)
+      - pattern: setInterval("...", ...)
+
+  - id: roosty-link-from-data
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      The page is sent to an address taken from data. A `javascript:` address
+      would run code. Navigate with the router, or to a fixed path.
+    patterns:
+      - pattern-either:
+          - pattern: window.open($X, ...)
+          - pattern: location.href = $X
+          - pattern: window.location.href = $X
+          - pattern: location.assign($X)
+          - pattern: location.replace($X)
+      - metavariable-pattern:
+          metavariable: $X
+          patterns:
+            - pattern-not: "'...'"
+
+  - id: roosty-outbound-http
+    languages: [go]
+    severity: ERROR
+    message: >-
+      An HTTP request leaves the server here. Addresses that come from email
+      must go through proxyClient (internal/server/files.go), which refuses
+      private and local addresses at connection time. The only other request
+      is the container health check in cmd/roosty.
+    pattern-either:
+      - pattern: http.Get(...)
+      - pattern: http.Head(...)
+      - pattern: http.Post(...)
+      - pattern: http.PostForm(...)
+      - pattern: http.DefaultClient.$M(...)
+      - pattern: http.Client{...}
+    paths:
+      exclude:
+        - /server/internal/server/files.go
+        - /server/cmd/roosty/main.go
+        - "*_test.go"
+
+  - id: roosty-run-program
+    languages: [go]
+    severity: ERROR
+    message: >-
+      The server starts another program here. It runs in a container without a
+      shell and never needs to; with input from a request this is command
+      injection.
+    pattern-either:
+      - pattern: exec.Command(...)
+      - pattern: exec.CommandContext(...)
+      - pattern: syscall.Exec(...)
+      - pattern: os.StartProcess(...)
+    paths:
+      exclude:
+        - "*_test.go"
+
+  - id: roosty-sql-built-from-text
+    languages: [go]
+    severity: ERROR
+    message: >-
+      An SQL statement is assembled from pieces here. Every query in Roosty is
+      a fixed text with `?` placeholders.
+    patterns:
+      - pattern-either:
+          - pattern: $DB.Exec($Q, ...)
+          - pattern: $DB.Query($Q, ...)
+          - pattern: $DB.QueryRow($Q, ...)
+          - pattern: $DB.Prepare($Q)
+          - pattern: $DB.ExecContext($CTX, $Q, ...)
+          - pattern: $DB.QueryContext($CTX, $Q, ...)
+          - pattern: $DB.QueryRowContext($CTX, $Q, ...)
+      - metavariable-pattern:
+          metavariable: $Q
+          pattern-either:
+            - pattern: fmt.Sprintf(...)
+            - pattern: $A + $B
+            - pattern: strings.Join(...)
+            - pattern: $SB.String()
+
+  - id: roosty-unescaped-template
+    languages: [go]
+    severity: ERROR
+    message: >-
+      This value is marked as already safe HTML, script or address, which turns
+      off escaping. The server does not render HTML pages; message bodies go
+      through mail.Sanitize.
+    pattern-either:
+      - pattern: template.HTML(...)
+      - pattern: template.JS(...)
+      - pattern: template.URL(...)
+      - pattern: template.HTMLAttr(...)
+      - pattern: template.CSS(...)

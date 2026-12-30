@@ -233,7 +233,7 @@ func (s *Store) DeleteSessionsFor(email string) ([]string, error) {
 			ids = append(ids, id)
 		}
 	}
-	rows.Close()
+	_ = rows.Close()
 	_, err = s.db.Exec(`DELETE FROM sessions WHERE email=?`, email)
 	return ids, err
 }

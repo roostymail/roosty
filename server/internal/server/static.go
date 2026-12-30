@@ -22,5 +22,5 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
 	}
-	http.ServeFileFS(w, r, s.web, p)
+	http.ServeFileFS(w, r, s.web, p) // #nosec G703 -- the path was cleaned above and fs.FS refuses anything outside the embedded files
 }
