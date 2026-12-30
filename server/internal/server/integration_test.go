@@ -539,3 +539,56 @@ func TestIT_DangerousAttachmentIsNeverShownInline(t *testing.T) {
 		}
 	}
 }
+
+// SEC-09: a message bigger than the limit is refused before it is downloaded
+// from the mail server, and the session keeps working.
+func TestIT_OversizedMessageIsRefusedBeforeDownload(t *testing.T) {
+	c := setupIT(t)
+	token := "tok" + secure.Token(6)
+	cl := c.login(c.user1, c.pass1)
+	c.deliver(c.user1, "Pequena "+token, "cabe no limite")
+	c.deliver(c.user1, "Enorme "+token, strings.Repeat("0123456789 abcdefghij klmnopqrst\r\n", 400)) // ~14 KB
+	small := waitFor(t, cl, "INBOX", "Pequena "+token)
+	big := waitFor(t, cl, "INBOX", "Enorme "+token)
+
+	prev := mail.MaxMessageSize
+	mail.MaxMessageSize = 4 << 10
+	t.Cleanup(func() { mail.MaxMessageSize = prev })
+
+	_, out, _ := cl.do("POST", "/api", fmt.Sprintf(`{"calls":[["Email/body",{"mailbox":"INBOX","id":%v},"x"]]}`, big["id"]), true)
+	res := out["results"].([]any)[0].([]any)[1].(map[string]any)
+	msg, _ := res["error"].(string)
+	if !strings.Contains(msg, "grande demais") {
+		t.Errorf("oversized message: got %v, want an error saying it is too large", res)
+	}
+	body := apiCall(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v}`, small["id"]))
+	if text, _ := body["message"].(map[string]any)["text"].(string); !strings.Contains(text, "cabe no limite") {
+		t.Errorf("small message after the refusal: %v", body["message"])
+	}
+}
+
+// SEC-09: a message with more parts than the limit opens, without the excess,
+// and tells the interface that something was left out.
+func TestIT_PartBombOpensTruncated(t *testing.T) {
+	c := setupIT(t)
+	token := "tok" + secure.Token(6)
+	cl := c.login(c.user1, c.pass1)
+	var parts strings.Builder
+	parts.WriteString("--b\r\nContent-Type: text/plain\r\n\r\ncorpo visivel\r\n")
+	for i := 0; i < 1100; i++ {
+		fmt.Fprintf(&parts, "--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"a%d.bin\"\r\n\r\nx\r\n", i)
+	}
+	c.deliver(c.user1, "Bomba "+token, "", "MIME-Version: 1.0", `Content-Type: multipart/mixed; boundary="b"`+"\r\n\r\n"+parts.String()+"--b--")
+	m := waitFor(t, cl, "INBOX", token)
+	body := apiCall(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v}`, m["id"]))
+	msg := body["message"].(map[string]any)
+	if msg["truncated"] != true {
+		t.Errorf("truncated = %v, want true", msg["truncated"])
+	}
+	if n := len(msg["attachments"].([]any)); n >= 1000 {
+		t.Errorf("kept %d attachments, the limit is 1000 parts", n)
+	}
+	if text, _ := msg["text"].(string); !strings.Contains(text, "corpo visivel") {
+		t.Errorf("the body before the excess was lost: %q", text)
+	}
+}

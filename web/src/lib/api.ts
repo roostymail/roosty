@@ -61,7 +61,7 @@ export interface Summary {
 export interface Attachment { index: number; name: string; type: string; size: number; inline: boolean; dangerous?: boolean }
 export interface Message {
   subject: string; from: Address[]; to: Address[]; cc: Address[]; replyTo: Address[]; date: string
-  messageId: string; references: string; text: string; attachments: Attachment[]; flagged: boolean
+  messageId: string; references: string; text: string; attachments: Attachment[]; flagged: boolean; truncated?: boolean
 }
 export interface Body { message: Message; html: string; hasHtml: boolean; blocked: number; trackers: number; remoteAllowed: boolean }
 export interface Branding {

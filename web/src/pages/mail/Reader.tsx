@@ -129,6 +129,12 @@ export default function Reader() {
               <span class="muted small date">{fullDate(m()!.date)}</span>
             </div>
           </div>
+          <Show when={b()?.message.truncated}>
+            <div class="privacy" role="status">
+              <Icon name="alert" size={18} />
+              <span class="grow">Esta mensagem é grande ou complexa demais. Parte do conteúdo não foi carregada.</span>
+            </div>
+          </Show>
           <Show when={b() && (b()!.blocked > 0 || b()!.trackers > 0) && !b()!.remoteAllowed}>
             <div class="privacy">
               <Icon name="shield" size={18} class="accent-text" />

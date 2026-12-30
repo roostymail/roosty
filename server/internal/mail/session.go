@@ -2,6 +2,7 @@ package mail
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -398,10 +399,25 @@ func inspectStructure(bs imap.BodyStructure) (*previewPart, bool) {
 	return html, attachment
 }
 
+// ErrTooLarge is returned for a message bigger than MaxMessageSize. Its text
+// is shown to the user.
+var ErrTooLarge = errors.New("esta mensagem é grande demais para abrir no webmail")
+
 // Raw fetches the full RFC 5322 message without marking it read.
 func (s *Session) Raw(mailbox string, uid uint32) ([]byte, []imap.Flag, error) {
 	if err := s.selectBox(mailbox); err != nil {
 		return nil, nil, err
+	}
+	// Ask for the size first: a message over the limit is never downloaded.
+	sizes, err := s.c.Fetch(toUIDSet([]uint32{uid}), &imap.FetchOptions{UID: true, RFC822Size: true}).Collect()
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(sizes) == 0 {
+		return nil, nil, fmt.Errorf("message not found")
+	}
+	if sizes[0].RFC822Size > MaxMessageSize {
+		return nil, nil, ErrTooLarge
 	}
 	sec := &imap.FetchItemBodySection{Peek: true}
 	msgs, err := s.c.Fetch(toUIDSet([]uint32{uid}), &imap.FetchOptions{UID: true, Flags: true, BodySection: []*imap.FetchItemBodySection{sec}}).Collect()

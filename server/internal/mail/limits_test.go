@@ -206,3 +206,30 @@ func TestParse_TotalDecodedSizeIsBounded(t *testing.T) {
 		t.Error("message over the size limit was not marked as truncated")
 	}
 }
+
+// The sanitizer runs on every message that is opened. Hostile HTML of 2 MB
+// must not take more than a moment in any of its code paths.
+func TestSanitize_HostileInputIsLinear(t *testing.T) {
+	const size = 2 << 20
+	inputs := map[string]string{
+		"deep nesting":            strings.Repeat("<div>", size/5),
+		"deep inline nesting":     strings.Repeat("<b><i>", size/6),
+		"deep tables":             strings.Repeat("<table><tr><td>", size/15),
+		"unclosed style tags":     strings.Repeat("<style>x", size/8),
+		"unclosed script tags":    strings.Repeat("<script>", size/8),
+		"huge style value":        `<p style="color:` + strings.Repeat("a ", size/2) + `">x</p>`,
+		"many style declarations": `<p style="` + strings.Repeat("color:red;", size/10) + `">x</p>`,
+		"css functions":           `<p style="color:` + strings.Repeat("rgb(", size/4) + `">x</p>`,
+		"many attributes":         "<p " + strings.Repeat("a=b ", size/4) + ">x</p>",
+		"many links":              strings.Repeat(`<a href="http://x.example/">a</a>`, size/32),
+		"huge url":                `<a href="http://x.example/` + strings.Repeat("a", size) + `">x</a>`,
+		"many images":             strings.Repeat(`<img src="http://x.example/a.png" width=1 height=1>`, size/52),
+		"data url":                `<img src="data:image/png;base64,` + strings.Repeat("A", size) + `">`,
+		"entities":                strings.Repeat("&amp;&#x41;&", size/13),
+		"comments":                strings.Repeat("<!--", size/4),
+		"angle brackets":          strings.Repeat("<", size),
+	}
+	for name, in := range inputs {
+		within(t, name, 10*time.Second, func() { _ = Sanitize(in, SanitizeOptions{}) })
+	}
+}
