@@ -4,8 +4,10 @@
 #   docker compose -f compose.example.yml logs roosty   # shows the first-run setup code
 #
 # Put a reverse proxy with HTTPS in front of it (Caddy, Traefik, nginx): the
-# port below only listens on this machine. Then open /admin/setup, enter the
-# setup code and point Roosty to your mail server with TLS or STARTTLS.
+# port below only listens on this machine. Add the HSTS header in the proxy
+# (see docs/DEVELOPMENT.md); Roosty sets every other security header itself.
+# Then open /admin/setup, enter the setup code and point Roosty to your mail
+# server with TLS or STARTTLS.
 services:
   roosty:
     image: ghcr.io/roostymail/roosty:latest # pin a version tag once you are running

@@ -157,12 +157,24 @@ func (s *Server) secureHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		// Cross-origin isolation: other sites cannot keep a window reference to
+		// Roosty (COOP) or load its responses as a resource (CORP), and Roosty
+		// only loads resources that opted in (COEP). Everything it uses is
+		// same-origin, remote images included (they go through /img/).
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Cross-Origin-Embedder-Policy", "require-corp")
 		if !strings.HasPrefix(r.URL.Path, "/img/") && !strings.HasPrefix(r.URL.Path, "/api/attachment") && !strings.HasPrefix(r.URL.Path, "/api/inline") {
 			h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'")
 		}
 		// CSRF: state-changing API calls must carry a custom header, which
 		// browsers never attach to cross-site requests without a preflight.
 		isAPI := r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/")
+		// Nothing from the API or the image proxy is stored unless a handler
+		// says otherwise (attachments and images use a private cache).
+		if isAPI || strings.HasPrefix(r.URL.Path, "/img/") {
+			h.Set("Cache-Control", "no-store")
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && isAPI && r.Header.Get("X-Roosty") != "1" {
 			jsonError(w, http.StatusForbidden, "requisição sem cabeçalho de proteção")
 			return
