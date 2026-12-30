@@ -47,7 +47,7 @@ func endpoint(addr, security string) settings.Endpoint {
 	host, port, _ := net.SplitHostPort(addr)
 	p, _ := strconv.Atoi(port)
 	if security == "" {
-		security = "none"
+		security = "none" // GreenMail has no TLS; newCtx turns dev mode on for it
 	}
 	return settings.Endpoint{Host: host, Port: p, Security: security}
 }
@@ -96,6 +96,7 @@ func setupIT(t *testing.T) *itCtx {
 	t.Cleanup(func() { st.Close() })
 	cfg, _ := settings.NewManager(st)
 	s := settings.Defaults()
+	t.Setenv("ROOSTY_DEV", "true") // the test mail servers may speak plain IMAP/SMTP
 	s.Mail.IMAP = endpoint(itEnv(t, "ROOSTY_IT_IMAP", "127.0.0.1:3143"), os.Getenv("ROOSTY_IT_IMAP_SECURITY"))
 	if ctx.smtpAddr != "" {
 		s.Mail.SMTP = endpoint(ctx.smtpAddr, os.Getenv("ROOSTY_IT_SMTP_SECURITY"))
@@ -449,4 +450,53 @@ func TestIT_MessageIDOverflowRejected(t *testing.T) {
 			t.Errorf("id %s: got %d, want 404", id, resp.StatusCode)
 		}
 	}
+}
+
+func TestIT_UploadNameIsCleaned(t *testing.T) {
+	c := setupIT(t)
+	g := c.login(c.user1, c.pass1)
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", "fatura\u202Efdp.exe")
+	fw.Write([]byte("x"))
+	mw.Close()
+	req, _ := http.NewRequest("POST", c.base+"/api/upload", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Roosty", "1")
+	resp, err := g.http.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("upload failed: %v %v", err, resp.Status)
+	}
+	var up struct{ Name string }
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	_ = json.Unmarshal(b, &up)
+	if up.Name != "faturafdp.exe" {
+		t.Errorf("upload name = %q, want the right-to-left override removed", up.Name)
+	}
+}
+
+func TestIT_MailboxNameInjectionRefused(t *testing.T) {
+	c := setupIT(t)
+	g := c.login(c.user1, c.pass1)
+	evil := "INBOX\r\nA1 CREATE injetada"
+	for method, args := range map[string]string{
+		"Mailbox/create": fmt.Sprintf(`{"name":%q}`, evil),
+		"Email/query":    fmt.Sprintf(`{"mailbox":%q}`, evil),
+		"Email/get":      fmt.Sprintf(`{"mailbox":%q,"ids":[1]}`, evil),
+		"Email/set":      fmt.Sprintf(`{"mailbox":"INBOX","ids":[1],"moveTo":%q}`, evil),
+	} {
+		_, body, _ := g.do("POST", "/api", `{"calls":[["`+method+`",`+args+`,"x"]]}`, true)
+		res := body["results"].([]any)[0].([]any)[1].(map[string]any)
+		if _, ok := res["error"]; !ok {
+			t.Errorf("%s accepted a mailbox name with CRLF: %v", method, res)
+		}
+	}
+	for _, m := range apiCall(t, g, "Mailbox/get", `{}`)["list"].([]any) {
+		if name := m.(map[string]any)["id"].(string); strings.Contains(name, "injetada") {
+			t.Errorf("injected mailbox was created: %q", name)
+		}
+	}
+	// the session must still work after the refused calls
+	apiCall(t, g, "Email/query", `{"mailbox":"INBOX"}`)
 }

@@ -57,6 +57,9 @@ type Filter struct {
 func (s *Session) Caps() imap.CapSet { return s.c.Caps() }
 
 func (s *Session) selectBox(name string) error {
+	if err := ValidMailbox(name); err != nil {
+		return err
+	}
 	if s.conn.selected == name {
 		return nil
 	}
@@ -429,6 +432,9 @@ func (s *Session) SetFlag(mailbox string, ids []uint32, flag imap.Flag, on bool)
 
 // Move moves messages to another mailbox, with a COPY fallback.
 func (s *Session) Move(mailbox string, ids []uint32, dest string) error {
+	if err := ValidMailbox(dest); err != nil {
+		return err
+	}
 	if err := s.selectBox(mailbox); err != nil {
 		return err
 	}
@@ -455,6 +461,9 @@ func (s *Session) expunge(set imap.UIDSet) error {
 
 // Destroy moves messages to Trash, or deletes them for good when already there.
 func (s *Session) Destroy(mailbox string, ids []uint32) error {
+	if err := ValidMailbox(mailbox); err != nil {
+		return err
+	}
 	trash, err := s.FindRole("trash", true)
 	if err != nil {
 		return err
@@ -470,6 +479,9 @@ func (s *Session) Destroy(mailbox string, ids []uint32) error {
 
 // Append stores a message in a mailbox.
 func (s *Session) Append(mailbox string, msg []byte, flags []imap.Flag) error {
+	if err := ValidMailbox(mailbox); err != nil {
+		return err
+	}
 	cmd := s.c.Append(mailbox, int64(len(msg)), &imap.AppendOptions{Flags: flags, Time: time.Now()})
 	if _, err := cmd.Write(msg); err != nil {
 		return err
@@ -499,7 +511,12 @@ func (s *Session) Message(mailbox string, uid uint32, markRead bool) (*Parsed, e
 }
 
 // CreateMailbox creates a folder.
-func (s *Session) CreateMailbox(name string) error { return s.c.Create(name, nil).Wait() }
+func (s *Session) CreateMailbox(name string) error {
+	if err := ValidNewMailbox(name); err != nil {
+		return err
+	}
+	return s.c.Create(name, nil).Wait()
+}
 
 // Closed reports whether the underlying connection dropped.
 func (s *Session) Closed() bool { return isClosed(s.c) }

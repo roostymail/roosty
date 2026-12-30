@@ -86,6 +86,11 @@ func (p *Pool) Drop(sessionID string) {
 	}
 }
 
+// ErrPlaintext is returned instead of opening an unencrypted connection to a
+// mail server outside development mode. Settings validation already refuses
+// "none"; this is the second barrier, right before the password would be sent.
+var ErrPlaintext = errors.New("conexão sem criptografia recusada: use tls ou starttls (security none exige ROOSTY_DEV=true)")
+
 func tlsConfig(host string, skip bool) *tls.Config {
 	return &tls.Config{ServerName: host, InsecureSkipVerify: skip, MinVersion: tls.VersionTLS12}
 }
@@ -102,6 +107,9 @@ func Dial(ms settings.MailServer, opts *imapclient.Options) (*imapclient.Client,
 	case "starttls":
 		return imapclient.DialStartTLS(addr, opts)
 	case "none":
+		if !settings.DevMode() {
+			return nil, ErrPlaintext
+		}
 		return imapclient.DialInsecure(addr, opts)
 	default:
 		return imapclient.DialTLS(addr, opts)

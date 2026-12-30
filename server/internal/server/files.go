@@ -128,7 +128,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusRequestEntityTooLarge, "arquivo maior que 25 MB")
 		return
 	}
-	meta := uploadMeta{ID: id, Name: filepath.Base(hdr.Filename), Type: hdr.Header.Get("Content-Type"), Size: n}
+	meta := uploadMeta{ID: id, Name: mail.CleanFilename(hdr.Filename), Type: hdr.Header.Get("Content-Type"), Size: n}
 	raw, _ := json.Marshal(meta)
 	_ = os.WriteFile(filepath.Join(dir, id+".json"), raw, 0o600)
 	writeJSON(w, http.StatusOK, meta)

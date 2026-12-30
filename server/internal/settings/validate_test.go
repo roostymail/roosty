@@ -17,41 +17,41 @@ func TestParsePrefs_RejectsAttacks(t *testing.T) {
 		return strings.Join(parts, ",")
 	}
 	attacks := map[string]string{
-		"prototype pollution":          `{"__proto__":{"isAdmin":true}}`,
-		"constructor pollution":        `{"constructor":{"prototype":{"x":1}}}`,
-		"unknown field":                `{"theme":"claro","isAdmin":true}`,
-		"theme path traversal":         `{"theme":"../../etc/passwd"}`,
-		"theme html":                   `{"theme":"<script>alert(1)</script>"}`,
-		"accent css injection":         `{"accent":"red;background:url(https://x)"}`,
-		"accent short hex":             `{"accent":"#fff"}`,
-		"density injection":            `{"density":"compact\"};alert(1)//"}`,
-		"font size":                    `{"fontSize":"huge"}`,
-		"display name html":            `{"displayName":"<img src=x onerror=alert(1)>"}`,
-		"display name quotes":          `{"displayName":"Ana\" <evil@x.com>"}`,
-		"display name bidi override":   `{"displayName":"fatura\u202Eexe.pdf"}`,
-		"display name null byte":       `{"displayName":"a\u0000b"}`,
-		"display name CRLF":            `{"displayName":"Ana\r\nBcc: evil@x.com"}`,
-		"display name too long":        `{"displayName":"` + strings.Repeat("a", 101) + `"}`,
-		"signature too long":           `{"signature":"` + strings.Repeat("a", 2001) + `"}`,
-		"signature carriage return":    `{"signature":"a\rb"}`,
-		"trusted javascript":           `{"trustedSenders":["javascript:alert(1)"]}`,
-		"trusted header injection":     `{"trustedSenders":["a@b.com\r\nBcc: x@y.com"]}`,
-		"trusted with name":            `{"trustedSenders":["Evil <a@b.com>"]}`,
-		"trusted duplicates":           `{"trustedSenders":["a@b.com","a@b.com"]}`,
-		"trusted too many":             `{"trustedSenders":[` + many(1001, `"N@b.com"`) + `]}`,
-		"wrong type number":            `{"theme":123}`,
-		"wrong type string for list":   `{"trustedSenders":"a@b.com"}`,
-		"wrong type object":            `{"displayName":{"$gt":""}}`,
-		"null":                         `null`,
-		"array":                        `[{"theme":"claro"}]`,
-		"string":                       `"claro"`,
-		"empty":                        ``,
-		"trailing data":                `{"theme":"claro"} {"theme":"navy"}`,
-		"duplicate key overrides":      `{"theme":"claro","theme":"<x>"}`,
-		"deep nesting":                 `{"theme":` + strings.Repeat("[", 20000) + strings.Repeat("]", 20000) + `}`,
-		"oversized body":               `{"signature":"` + strings.Repeat("a", 70<<10) + `"}`,
-		"invalid utf-8":                "{\"displayName\":\"\xff\xfe\"}",
-		"truncated":                    `{"theme":"claro"`,
+		"prototype pollution":        `{"__proto__":{"isAdmin":true}}`,
+		"constructor pollution":      `{"constructor":{"prototype":{"x":1}}}`,
+		"unknown field":              `{"theme":"claro","isAdmin":true}`,
+		"theme path traversal":       `{"theme":"../../etc/passwd"}`,
+		"theme html":                 `{"theme":"<script>alert(1)</script>"}`,
+		"accent css injection":       `{"accent":"red;background:url(https://x)"}`,
+		"accent short hex":           `{"accent":"#fff"}`,
+		"density injection":          `{"density":"compact\"};alert(1)//"}`,
+		"font size":                  `{"fontSize":"huge"}`,
+		"display name html":          `{"displayName":"<img src=x onerror=alert(1)>"}`,
+		"display name quotes":        `{"displayName":"Ana\" <evil@x.com>"}`,
+		"display name bidi override": `{"displayName":"fatura\u202Eexe.pdf"}`,
+		"display name null byte":     `{"displayName":"a\u0000b"}`,
+		"display name CRLF":          `{"displayName":"Ana\r\nBcc: evil@x.com"}`,
+		"display name too long":      `{"displayName":"` + strings.Repeat("a", 101) + `"}`,
+		"signature too long":         `{"signature":"` + strings.Repeat("a", 2001) + `"}`,
+		"signature carriage return":  `{"signature":"a\rb"}`,
+		"trusted javascript":         `{"trustedSenders":["javascript:alert(1)"]}`,
+		"trusted header injection":   `{"trustedSenders":["a@b.com\r\nBcc: x@y.com"]}`,
+		"trusted with name":          `{"trustedSenders":["Evil <a@b.com>"]}`,
+		"trusted duplicates":         `{"trustedSenders":["a@b.com","a@b.com"]}`,
+		"trusted too many":           `{"trustedSenders":[` + many(1001, `"N@b.com"`) + `]}`,
+		"wrong type number":          `{"theme":123}`,
+		"wrong type string for list": `{"trustedSenders":"a@b.com"}`,
+		"wrong type object":          `{"displayName":{"$gt":""}}`,
+		"null":                       `null`,
+		"array":                      `[{"theme":"claro"}]`,
+		"string":                     `"claro"`,
+		"empty":                      ``,
+		"trailing data":              `{"theme":"claro"} {"theme":"navy"}`,
+		"duplicate key overrides":    `{"theme":"claro","theme":"<x>"}`,
+		"deep nesting":               `{"theme":` + strings.Repeat("[", 20000) + strings.Repeat("]", 20000) + `}`,
+		"oversized body":             `{"signature":"` + strings.Repeat("a", 70<<10) + `"}`,
+		"invalid utf-8":              "{\"displayName\":\"\xff\xfe\"}",
+		"truncated":                  `{"theme":"claro"`,
 	}
 	for name, payload := range attacks {
 		if _, err := ParsePrefs(strings.NewReader(payload)); err == nil {
@@ -175,4 +175,44 @@ func trim(s string) string {
 		return s[:60] + "…"
 	}
 	return s
+}
+
+func plaintextSettings() Settings {
+	s := Defaults()
+	s.Mail.IMAP = Endpoint{Host: "mail.example.com", Port: 143, Security: "none"}
+	s.Mail.SMTP = Endpoint{Host: "mail.example.com", Port: 587, Security: "starttls"}
+	return s
+}
+
+func TestValidate_RefusesPlaintextMailOutsideDevMode(t *testing.T) {
+	t.Setenv("ROOSTY_DEV", "")
+	for name, s := range map[string]Settings{
+		"imap": plaintextSettings(),
+		"smtp": func() Settings {
+			s := plaintextSettings()
+			s.Mail.IMAP.Security, s.Mail.SMTP.Security = "tls", "none"
+			return s
+		}(),
+	} {
+		err := s.Validate()
+		if err == nil || !strings.Contains(err.Error(), "ROOSTY_DEV") {
+			t.Errorf("%s: plaintext accepted outside dev mode (err=%v)", name, err)
+		}
+	}
+}
+
+func TestValidate_AllowsPlaintextMailInDevMode(t *testing.T) {
+	t.Setenv("ROOSTY_DEV", "true")
+	if err := plaintextSettings().Validate(); err != nil {
+		t.Errorf("dev mode must allow security none: %v", err)
+	}
+}
+
+func TestDevMode_OnlyExactTrueEnables(t *testing.T) {
+	for v, want := range map[string]bool{"true": true, "": false, "1": false, "TRUE": false, "yes": false, "false": false} {
+		t.Setenv("ROOSTY_DEV", v)
+		if DevMode() != want {
+			t.Errorf("ROOSTY_DEV=%q: DevMode()=%v, want %v", v, DevMode(), want)
+		}
+	}
 }

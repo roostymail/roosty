@@ -8,7 +8,7 @@ import { EndpointFields, ListEditor, Settings, TestPanel, TestResult, ThemePicke
 const STEPS = ['Conta de administrador', 'Servidor de email', 'Domínios', 'Branding', 'Concluir']
 
 export default function Setup() {
-  const [status] = createResource(() => api.get<{ needed: boolean; settings: Settings; locked: Record<string, boolean> }>('/api/setup/status'))
+  const [status] = createResource(() => api.get<{ needed: boolean; settings: Settings; locked: Record<string, boolean>; dev?: boolean }>('/api/setup/status'))
   const [step, setStep] = createSignal(0)
   const [token, setToken] = createSignal(new URLSearchParams(location.search).get('token') || '')
   const [username, setUsername] = createSignal('admin')
@@ -114,8 +114,8 @@ export default function Setup() {
                 <Show when={Object.keys(locked()).some((k) => k.startsWith('mail.'))}>
                   <div class="banner info"><Icon name="lock" size={16} /><span>Alguns campos vieram das variáveis de ambiente do container e não podem ser alterados aqui.</span></div>
                 </Show>
-                <EndpointFields label="IMAP (leitura)" prefix="mail.imap" value={s()!.mail.imap} locked={locked()} onChange={(v) => upd((x) => (x.mail.imap = v))} />
-                <EndpointFields label="SMTP (envio)" prefix="mail.smtp" value={s()!.mail.smtp} locked={locked()} onChange={(v) => upd((x) => (x.mail.smtp = v))} />
+                <EndpointFields label="IMAP (leitura)" prefix="mail.imap" value={s()!.mail.imap} locked={locked()} dev={status()?.dev} onChange={(v) => upd((x) => (x.mail.imap = v))} />
+                <EndpointFields label="SMTP (envio)" prefix="mail.smtp" value={s()!.mail.smtp} locked={locked()} dev={status()?.dev} onChange={(v) => upd((x) => (x.mail.smtp = v))} />
                 <button class="btn" disabled={busy()} onClick={runTest}><Icon name="server" size={16} />{busy() ? 'Testando…' : 'Testar conexão'}</button>
                 <TestPanel result={test()} />
               </Show>

@@ -29,8 +29,8 @@ func newTestServer(t *testing.T, setupToken string) (*httptest.Server, *Server) 
 		t.Fatal(err)
 	}
 	s := settings.Defaults()
-	s.Mail.IMAP = settings.Endpoint{Host: "127.0.0.1", Port: 1, Security: "none"}
-	s.Mail.SMTP = settings.Endpoint{Host: "127.0.0.1", Port: 1, Security: "none"}
+	s.Mail.IMAP = settings.Endpoint{Host: "127.0.0.1", Port: 1, Security: "tls"}
+	s.Mail.SMTP = settings.Endpoint{Host: "127.0.0.1", Port: 1, Security: "tls"}
 	s.Access = settings.Access{Mode: "domains", Domains: []string{"roosty.test"}}
 	if err := cfg.Save(s); err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestSetup_FlowAndSingleUse(t *testing.T) {
 	if code, _, _ := c.do("POST", "/api/setup/complete", `{"token":"tok-123","username":"ad","password":"short"}`, true); code != http.StatusBadRequest {
 		t.Errorf("weak credentials = %d, want 400", code)
 	}
-	settingsJSON := `{"mail":{"imap":{"host":"127.0.0.1","port":1,"security":"none"},"smtp":{"host":"127.0.0.1","port":1,"security":"none"}},"access":{"mode":"domains","domains":["roosty.test"]},"branding":{"name":"Teste","defaultTheme":"bege"}}`
+	settingsJSON := `{"mail":{"imap":{"host":"127.0.0.1","port":1,"security":"tls"},"smtp":{"host":"127.0.0.1","port":1,"security":"tls"}},"access":{"mode":"domains","domains":["roosty.test"]},"branding":{"name":"Teste","defaultTheme":"bege"}}`
 	code, _, _ := c.do("POST", "/api/setup/complete", `{"token":"tok-123","username":"admin","password":"long-password-1","settings":`+settingsJSON+`}`, true)
 	if code != http.StatusOK {
 		t.Fatalf("setup = %d", code)
@@ -208,7 +208,7 @@ func TestAdmin_LoginAndProtection(t *testing.T) {
 			t.Errorf("GET %s without admin = %d, want 401", p, code)
 		}
 	}
-	c.do("POST", "/api/setup/complete", `{"token":"tok","username":"admin","password":"long-password-1","settings":{"mail":{"imap":{"host":"127.0.0.1","port":1,"security":"none"},"smtp":{"host":"127.0.0.1","port":1,"security":"none"}},"access":{"mode":"domains","domains":["roosty.test"]}}}`, true)
+	c.do("POST", "/api/setup/complete", `{"token":"tok","username":"admin","password":"long-password-1","settings":{"mail":{"imap":{"host":"127.0.0.1","port":1,"security":"tls"},"smtp":{"host":"127.0.0.1","port":1,"security":"tls"}},"access":{"mode":"domains","domains":["roosty.test"]}}}`, true)
 	c.do("POST", "/api/admin/logout", "{}", true)
 	if code, _, _ := c.do("POST", "/api/admin/login", `{"username":"admin","password":"nope"}`, true); code != http.StatusUnauthorized {
 		t.Errorf("wrong admin password = %d", code)
@@ -304,5 +304,27 @@ func TestLogout_ClearsCookiesWithSameAttributes(t *testing.T) {
 func TestKnownMethod_KeepsUserTextOutOfLogs(t *testing.T) {
 	if knownMethod("Email/get") != "Email/get" || knownMethod("x\nINFO fake log line") != "unknown" {
 		t.Fatal("unexpected method name in logs")
+	}
+}
+
+func TestSetup_PlaintextMailRefusedOutsideDevMode(t *testing.T) {
+	t.Setenv("ROOSTY_DEV", "")
+	ts, _ := newTestServer(t, "tok")
+	c := newClient(t, ts.URL)
+	body := `{"token":"tok","username":"admin","password":"long-password-1","settings":{"mail":{"imap":{"host":"127.0.0.1","port":1,"security":"none"},"smtp":{"host":"127.0.0.1","port":1,"security":"tls"}}}}`
+	code, out, _ := c.do("POST", "/api/setup/complete", body, true)
+	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "ROOSTY_DEV") {
+		t.Errorf("code=%d body=%v, want 400 naming ROOSTY_DEV", code, out)
+	}
+}
+
+func TestSetupStatus_ReportsDevMode(t *testing.T) {
+	for env, want := range map[string]bool{"": false, "true": true} {
+		t.Setenv("ROOSTY_DEV", env)
+		ts, _ := newTestServer(t, "tok")
+		_, out, _ := newClient(t, ts.URL).do("GET", "/api/setup/status", "", false)
+		if out["dev"] != want {
+			t.Errorf("ROOSTY_DEV=%q: dev=%v, want %v", env, out["dev"], want)
+		}
 	}
 }

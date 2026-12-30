@@ -112,7 +112,7 @@ func Parse(r io.Reader) (*Parsed, error) {
 				if name == "" {
 					name = "anexo-" + strconv.Itoa(idx)
 				}
-				p.Attachments = append(p.Attachments, Attachment{Index: idx, Name: name, Type: ct, Size: len(data), ContentID: cid, Inline: cid != "", data: data})
+				p.Attachments = append(p.Attachments, Attachment{Index: idx, Name: CleanFilename(name), Type: ct, Size: len(data), ContentID: cid, Inline: cid != "", data: data})
 			}
 		case *gomail.AttachmentHeader:
 			ct, _, _ := ph.ContentType()
@@ -122,7 +122,7 @@ func Parse(r io.Reader) (*Parsed, error) {
 			}
 			data := readLimited(part.Body)
 			cid := strings.Trim(ph.Get("Content-Id"), "<> ")
-			p.Attachments = append(p.Attachments, Attachment{Index: idx, Name: name, Type: ct, Size: len(data), ContentID: cid, data: data})
+			p.Attachments = append(p.Attachments, Attachment{Index: idx, Name: CleanFilename(name), Type: ct, Size: len(data), ContentID: cid, data: data})
 		}
 	}
 	return p, nil

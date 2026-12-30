@@ -74,6 +74,9 @@ func run(listen string) error {
 		defer cancel()
 		_ = hs.Shutdown(sctx)
 	}()
+	if settings.DevMode() {
+		slog.Warn("development mode is on (ROOSTY_DEV=true): unencrypted mail servers are allowed. Do not use in production")
+	}
 	slog.Info("Roosty Mail listening", "addr", listen, "version", version, "mailConfigured", cfg.Configured())
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

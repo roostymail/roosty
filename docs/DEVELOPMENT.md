@@ -39,7 +39,7 @@ Requirements: Go 1.27+, Node 22+.
 ```sh
 docker compose -f deploy/dev/compose.mail.yml up -d   # test mail server + sample emails on ports 3143/3025
 make web                                              # build the web app into the Go embed folder
-cd server && ROOSTY_IMAP_HOST=127.0.0.1 ROOSTY_IMAP_PORT=3143 ROOSTY_IMAP_SECURITY=none \
+cd server && ROOSTY_DEV=true ROOSTY_IMAP_HOST=127.0.0.1 ROOSTY_IMAP_PORT=3143 ROOSTY_IMAP_SECURITY=none \
   ROOSTY_SMTP_HOST=127.0.0.1 ROOSTY_SMTP_PORT=3025 ROOSTY_SMTP_SECURITY=none \
   ROOSTY_LISTEN=:8090 go run ./cmd/roosty
 ```
@@ -53,7 +53,8 @@ For frontend work, run `npm run dev` in `web/` (Vite on :5173 proxies `/api` to 
 | `ROOSTY_LISTEN` | `:8080` | HTTP listen address |
 | `ROOSTY_DATA_DIR` | `./data` (`/data` in Docker) | SQLite database, uploads and logos |
 | `ROOSTY_SETUP_TOKEN` | random | First-run setup code |
-| `ROOSTY_IMAP_HOST` / `_PORT` / `_SECURITY` | | IMAP server; security is `tls`, `starttls` or `none` |
+| `ROOSTY_IMAP_HOST` / `_PORT` / `_SECURITY` | | IMAP server; security is `tls` or `starttls` (`none` only with `ROOSTY_DEV=true`) |
+| `ROOSTY_DEV` | | `true` enables development mode, which allows mail servers without encryption. Never set it in production: passwords would travel in clear text |
 | `ROOSTY_SMTP_HOST` / `_PORT` / `_SECURITY` | | SMTP submission server |
 | `ROOSTY_TLS_SKIP_VERIFY` | `false` | Accept invalid certificates (testing only) |
 | `ROOSTY_ACCESS_MODE` | `domains` | `domains` or `list` |
