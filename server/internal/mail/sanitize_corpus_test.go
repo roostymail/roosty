@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"unicode"
@@ -100,6 +101,12 @@ var xssCorpus = []string{
 	`<div stYle=width:position0>`,
 }
 
+var knownSafeAttrs = set("href", "src", "alt", "title", "dir", "lang", "align", "valign", "width", "height", "bgcolor", "border",
+	"style", "target", "rel", "span", "color", "face", "size", "value", "start", "type", "cellpadding", "cellspacing",
+	"colspan", "rowspan", "nowrap", "scope")
+
+var reColorFunc = regexp.MustCompile(`(?:rgba?|hsla?)\([\d\s.,%/]+\)`)
+
 // assertSafe re-parses sanitized output like a browser would and checks every
 // element and attribute against the allowlist.
 func assertSafe(t *testing.T, input, out string) {
@@ -121,6 +128,12 @@ func assertSafe(t *testing.T, input, out string) {
 			for _, a := range n.Attr {
 				k := strings.ToLower(a.Key)
 				v := strings.ToLower(a.Val)
+				// Written out here, not read from the sanitizer's own tables:
+				// the test must not agree with a mistake made there.
+				// data-blocked="1" is the sanitizer's own mark on an image it blocked.
+				if (!knownSafeAttrs[k] && !(k == "data-blocked" && a.Val == "1")) || a.Namespace != "" {
+					t.Errorf("attribute %s=%q is not one a message may keep (input %q, output %q)", a.Key, a.Val, input, out)
+				}
 				if strings.HasPrefix(k, "on") || k == "srcset" || k == "formaction" || k == "action" || k == "id" || k == "name" {
 					t.Errorf("attribute %s survived (input %q)", k, input)
 				}
@@ -133,6 +146,11 @@ func assertSafe(t *testing.T, input, out string) {
 				if k == "style" {
 					if strings.Contains(v, "url") || strings.Contains(v, "expression") || strings.Contains(v, `\`) {
 						t.Errorf("unsafe style %q survived (input %q)", a.Val, input)
+					}
+					// The only functions a value needs are colors. Anything
+					// else in parentheses can load, compute or position.
+					if rest := reColorFunc.ReplaceAllString(v, ""); strings.ContainsAny(rest, "()@{}<>") {
+						t.Errorf("style %q has a function or rule that is not a color (input %q)", a.Val, input)
 					}
 					// Properties are judged by name: "position" as a word inside
 					// a value ("width: position0") positions nothing.
