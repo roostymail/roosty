@@ -52,6 +52,9 @@ func parseList(list []string) ([]*gomail.Address, error) {
 
 // Build renders the draft as an RFC 5322 message and returns the envelope recipients.
 func Build(d Draft) ([]byte, []string, error) {
+	if err := d.validate(); err != nil {
+		return nil, nil, err
+	}
 	to, err := parseList(d.To)
 	if err != nil {
 		return nil, nil, err
