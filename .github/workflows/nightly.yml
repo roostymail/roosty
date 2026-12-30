@@ -24,6 +24,7 @@ jobs:
           - { pkg: ./internal/mail, target: FuzzSanitize }
           - { pkg: ./internal/settings, target: FuzzParsePrefs }
           - { pkg: ./internal/mail, target: FuzzParse$ }
+          - { pkg: ./internal/mail, target: FuzzCleanFilename }
     defaults:
       run:
         working-directory: server
