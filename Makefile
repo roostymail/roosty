@@ -27,6 +27,8 @@ e2e:            ## Browser walkthrough against a fresh Docker stack
 	docker compose down -v && docker compose up --build -d
 	docker compose wait seed
 	until curl -fs http://localhost:8080/healthz >/dev/null; do sleep 1; done
+	scripts/check-hardening.sh "$$(docker compose ps -q roosty)"
+	scripts/check-hardening.sh --file deploy/compose.example.yml
 	cd e2e && npm ci --no-audit --no-fund && npm test
 
 up:             ## Start the local test stack (Roosty + GreenMail + sample emails)

@@ -72,3 +72,16 @@ Put Roosty behind a reverse proxy with HTTPS in production (Traefik, Caddy or Ng
 ```sh
 make test
 ```
+
+## Container hardening
+
+The image runs as an unprivileged user on a distroless base without a shell. Both `docker-compose.yml` and the deployment example in [`deploy/compose.example.yml`](../deploy/compose.example.yml) add the rest:
+
+| Setting | Why |
+|---|---|
+| `read_only: true` | The root filesystem cannot be changed. The app only writes to the `/data` volume |
+| `tmpfs: /tmp` | Scratch space in memory, gone on restart |
+| `cap_drop: [ALL]` | The server listens on a high port and needs no Linux capability |
+| `security_opt: no-new-privileges:true` | A process can never gain more privileges than it started with |
+
+`scripts/check-hardening.sh` verifies a running container or a compose file. It runs in `make e2e` and in CI, so the browser walkthrough always exercises the app under these limits.

@@ -22,6 +22,11 @@ services:
       # Fixed first-run code for local testing. Leave unset in production to get a random one in the logs.
       ROOSTY_SETUP_TOKEN: roosty-local-setup
     volumes: ["roosty-data:/data"]
+    # Hardening (same as deploy/compose.example.yml): the app only writes to /data.
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     depends_on: [greenmail]
 
   greenmail:

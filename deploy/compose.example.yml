@@ -1,0 +1,26 @@
+# Roosty Mail: example for a real deployment, hardened.
+#
+#   docker compose -f compose.example.yml up -d
+#   docker compose -f compose.example.yml logs roosty   # shows the first-run setup code
+#
+# Put a reverse proxy with HTTPS in front of it (Caddy, Traefik, nginx): the
+# port below only listens on this machine. Then open /admin/setup, enter the
+# setup code and point Roosty to your mail server with TLS or STARTTLS.
+services:
+  roosty:
+    image: ghcr.io/roostymail/roosty:latest # pin a version tag once you are running
+    restart: unless-stopped
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["roosty-data:/data"] # database, uploads and logos: back this up
+
+    # Hardening. The image already runs as an unprivileged user on a distroless
+    # base without a shell; these limits remove what is left.
+    read_only: true # the app only writes to /data
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL] # it listens on a high port and needs no Linux capability
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 512m
+
+volumes:
+  roosty-data:
