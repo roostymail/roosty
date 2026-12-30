@@ -9,7 +9,7 @@ import (
 func adminClient(t *testing.T) (*client, *Server) {
 	ts, srv := newTestServer(t, "tok")
 	c := newClient(t, ts.URL)
-	code, body, _ := c.do("POST", "/api/setup/complete", `{"token":"tok","username":"admin","password":"long-password-1","settings":{"mail":{"imap":{"host":"127.0.0.1","port":1,"security":"none"},"smtp":{"host":"127.0.0.1","port":1,"security":"none"}},"access":{"mode":"domains","domains":["roosty.test"]}}}`, true)
+	code, body, _ := c.do("POST", "/api/setup/complete", `{"token":"tok","username":"admin","password":"long-password-1","settings":{"mail":{"imap":{"host":"127.0.0.1","port":1,"security":"tls"},"smtp":{"host":"127.0.0.1","port":1,"security":"tls"}},"access":{"mode":"domains","domains":["roosty.test"]}}}`, true)
 	if code != http.StatusOK {
 		t.Fatalf("setup: %d %v", code, body)
 	}

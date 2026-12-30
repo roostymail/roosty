@@ -151,6 +151,9 @@ func dialSMTP(ms settings.MailServer) (*smtp.Client, error) {
 	case "starttls":
 		return smtp.DialStartTLS(addr, cfg)
 	case "none":
+		if !settings.DevMode() {
+			return nil, ErrPlaintext
+		}
 		return smtp.Dial(addr)
 	default:
 		return smtp.DialTLS(addr, cfg)

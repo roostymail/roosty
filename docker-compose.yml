@@ -9,6 +9,8 @@ services:
     image: roostymail/roosty:dev
     ports: ["8080:8080"]
     environment:
+      # Development mode: allows the unencrypted test mail server below. Never set this in production.
+      ROOSTY_DEV: "true"
       # Mail server (locked in the admin panel because they come from the environment)
       ROOSTY_IMAP_HOST: greenmail
       ROOSTY_IMAP_PORT: "3143"

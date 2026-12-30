@@ -1,6 +1,7 @@
 import { For, JSX, Show } from 'solid-js'
 import Icon from '../../components/Icon'
 import { THEMES } from '../../lib/theme'
+import { securityOptions } from '../../lib/admin'
 
 export interface Endpoint { host: string; port: number; security: string }
 export interface MailServer { imap: Endpoint; smtp: Endpoint; skipTlsVerify: boolean }
@@ -18,7 +19,7 @@ export function Locked(props: { on?: boolean }) {
   return <Show when={props.on}><span class="locked" title="Definido por variável de ambiente"><Icon name="lock" size={13} /></span></Show>
 }
 
-export function EndpointFields(props: { label: string; value: Endpoint; prefix: string; locked: Record<string, boolean>; onChange: (e: Endpoint) => void }) {
+export function EndpointFields(props: { label: string; value: Endpoint; prefix: string; locked: Record<string, boolean>; dev?: boolean; onChange: (e: Endpoint) => void }) {
   const l = (k: string) => !!props.locked[`${props.prefix}.${k}`]
   return (
     <fieldset class="endpoint">
@@ -31,7 +32,7 @@ export function EndpointFields(props: { label: string; value: Endpoint; prefix: 
       </label>
       <label class="field"><span>Segurança <Locked on={l('security')} /></span>
         <select value={props.value.security} disabled={l('security')} onChange={(e) => props.onChange({ ...props.value, security: e.currentTarget.value })}>
-          <option value="tls">SSL/TLS</option><option value="starttls">STARTTLS</option><option value="none">Nenhuma (só testes)</option>
+          <For each={securityOptions(!!props.dev, props.value.security)}>{(o) => <option value={o.value}>{o.label}</option>}</For>
         </select>
       </label>
     </fieldset>

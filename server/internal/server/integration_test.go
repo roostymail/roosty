@@ -47,7 +47,7 @@ func endpoint(addr, security string) settings.Endpoint {
 	host, port, _ := net.SplitHostPort(addr)
 	p, _ := strconv.Atoi(port)
 	if security == "" {
-		security = "none"
+		security = "none" // GreenMail has no TLS; newCtx turns dev mode on for it
 	}
 	return settings.Endpoint{Host: host, Port: p, Security: security}
 }
@@ -96,6 +96,7 @@ func setupIT(t *testing.T) *itCtx {
 	t.Cleanup(func() { st.Close() })
 	cfg, _ := settings.NewManager(st)
 	s := settings.Defaults()
+	t.Setenv("ROOSTY_DEV", "true") // the test mail servers may speak plain IMAP/SMTP
 	s.Mail.IMAP = endpoint(itEnv(t, "ROOSTY_IT_IMAP", "127.0.0.1:3143"), os.Getenv("ROOSTY_IT_IMAP_SECURITY"))
 	if ctx.smtpAddr != "" {
 		s.Mail.SMTP = endpoint(ctx.smtpAddr, os.Getenv("ROOSTY_IT_SMTP_SECURITY"))

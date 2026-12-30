@@ -86,7 +86,7 @@ func (s *Server) handleLogo(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"needed": s.setupToken != "", "settings": s.cfg.Get(), "locked": s.cfg.Locked(),
+		"needed": s.setupToken != "", "settings": s.cfg.Get(), "locked": s.cfg.Locked(), "dev": settings.DevMode(),
 	})
 }
 
@@ -233,7 +233,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"settings": s.cfg.Get(), "locked": s.cfg.Locked(), "allThemes": settings.AllThemes})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": s.cfg.Get(), "locked": s.cfg.Locked(), "allThemes": settings.AllThemes, "dev": settings.DevMode()})
 }
 
 func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +252,7 @@ func (s *Server) handleAdminSaveSettings(w http.ResponseWriter, r *http.Request)
 		jsonError(w, http.StatusInternalServerError, "erro ao salvar")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"settings": s.cfg.Get(), "locked": s.cfg.Locked()})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": s.cfg.Get(), "locked": s.cfg.Locked(), "dev": settings.DevMode()})
 }
 
 func (s *Server) handleAdminTest(w http.ResponseWriter, r *http.Request) {

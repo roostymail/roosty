@@ -21,7 +21,7 @@ export default function Admin() {
       return null
     }
   })
-  const [data, { mutate }] = createResource(me, () => api.get<{ settings: Settings; locked: Record<string, boolean> }>('/api/admin/settings'))
+  const [data, { mutate }] = createResource(me, () => api.get<{ settings: Settings; locked: Record<string, boolean>; dev?: boolean }>('/api/admin/settings'))
   const [accounts, { refetch: refetchAccounts }] = createResource(me, () => api.get<{ list: Account[] }>('/api/admin/accounts'))
   const [overview] = createResource(me, () => api.get<{ accounts: number; sessions: number; version: string; configured: boolean }>('/api/admin/overview'))
   const [draft, setDraft] = createSignal<Settings | null>(null)
@@ -252,8 +252,8 @@ export default function Admin() {
             <Show when={section() === 'server'}>
               <h1>Servidor de email</h1>
               <div class="card">
-                <EndpointFields label="IMAP (leitura)" prefix="mail.imap" value={s()!.mail.imap} locked={locked()} onChange={(v) => upd((x) => (x.mail.imap = v))} />
-                <EndpointFields label="SMTP (envio)" prefix="mail.smtp" value={s()!.mail.smtp} locked={locked()} onChange={(v) => upd((x) => (x.mail.smtp = v))} />
+                <EndpointFields label="IMAP (leitura)" prefix="mail.imap" value={s()!.mail.imap} locked={locked()} dev={data()?.dev} onChange={(v) => upd((x) => (x.mail.imap = v))} />
+                <EndpointFields label="SMTP (envio)" prefix="mail.smtp" value={s()!.mail.smtp} locked={locked()} dev={data()?.dev} onChange={(v) => upd((x) => (x.mail.smtp = v))} />
                 <div class="card-foot">
                   <button class="btn" onClick={async () => { try { setTest(await api.post<TestResult>('/api/admin/test', s()!.mail)) } catch (e) { toast((e as Error).message, 'error') } }}><Icon name="server" size={16} />Testar conexão</button>
                   <span class="grow" />

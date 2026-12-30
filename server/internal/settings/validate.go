@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/mail"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -138,6 +139,12 @@ func SafeCSS(s string) error {
 
 func validTheme(id string) bool { return slices.Contains(AllThemes, id) }
 
+// DevMode reports whether insecure options meant for local development are
+// allowed. Only the exact value "true" enables it, so a typo fails closed.
+// Today it unlocks one thing: mail servers without encryption (security: none),
+// which would otherwise send the user's password in clear text.
+func DevMode() bool { return os.Getenv("ROOSTY_DEV") == "true" }
+
 func (e Endpoint) validate(name string) error {
 	if e.Host == "" {
 		return nil // not configured yet (fresh install)
@@ -148,8 +155,11 @@ func (e Endpoint) validate(name string) error {
 	if e.Port < 1 || e.Port > 65535 {
 		return fmt.Errorf("%s: porta inválida", name)
 	}
+	if e.Security == "none" && !DevMode() {
+		return fmt.Errorf("%s: conexão sem criptografia só é aceita em desenvolvimento (ROOSTY_DEV=true); use tls ou starttls", name)
+	}
 	if !slices.Contains([]string{"tls", "starttls", "none"}, e.Security) {
-		return fmt.Errorf("%s: segurança deve ser tls, starttls ou none", name)
+		return fmt.Errorf("%s: segurança deve ser tls ou starttls", name)
 	}
 	return nil
 }
