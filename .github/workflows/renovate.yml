@@ -1,0 +1,52 @@
+name: Renovate
+
+# Weekly dependency updates for Go, npm, Docker images and GitHub Actions.
+#
+# Renovate runs here instead of as the hosted app so that pull requests and
+# commits carry the maintainer's identity and DCO sign-off. It needs two
+# repository secrets:
+#
+#   RENOVATE_TOKEN       fine-grained personal access token limited to this
+#                        repository, with read and write access to Contents,
+#                        Pull requests, Issues and Workflows
+#   RENOVATE_GIT_AUTHOR  commit author, as "Name <email>"
+#
+# Every pull request it opens goes through the normal CI before merging.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Look up updates and log them without opening pull requests
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    name: Renovate
+    if: github.repository == 'roostymail/roosty'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Dry run
+        if: inputs.dry_run
+        run: echo "RENOVATE_DRY_RUN=full" >> "$GITHUB_ENV"
+      - uses: renovatebot/github-action@v48.0.4
+        with:
+          token: ${{ secrets.RENOVATE_TOKEN }}
+        env:
+          RENOVATE_PLATFORM: github
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_GIT_AUTHOR: ${{ secrets.RENOVATE_GIT_AUTHOR }}
+          RENOVATE_ONBOARDING: "false"
+          RENOVATE_REQUIRE_CONFIG: required
+          LOG_LEVEL: info
