@@ -1,0 +1,23 @@
+From: Financeiro Exemplo <cobranca@exemplo.test>
+To: Marina Gonçalves <marina@roosty.test>
+Subject: Fatura em atraso: regularize hoje
+Date: Thu, 01 Oct 2026 09:12:00 -0300
+Message-ID: <fatura-suspeita-1@exemplo.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b8"
+
+--b8
+Content-Type: text/plain; charset=utf-8
+
+Prezada cliente,
+
+Consta uma fatura em aberto no seu cadastro. Abra o arquivo em anexo para emitir a segunda via.
+
+(Mensagem de exemplo: mostra como o Roosty avisa antes de baixar um anexo que pode executar programas.)
+--b8
+Content-Type: application/pdf; name="fatura.pdf.exe"
+Content-Disposition: attachment; filename="fatura.pdf.exe"
+Content-Transfer-Encoding: base64
+
+QXJxdWl2byBkZSBleGVtcGxvIGlub2ZlbnNpdm8gZG8gUm9vc3R5IE1haWwuCg==
+--b8--

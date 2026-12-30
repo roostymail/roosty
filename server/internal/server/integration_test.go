@@ -500,3 +500,42 @@ func TestIT_MailboxNameInjectionRefused(t *testing.T) {
 	// the session must still work after the refused calls
 	apiCall(t, g, "Email/query", `{"mailbox":"INBOX"}`)
 }
+
+// SEC-07: a program posing as a PDF is flagged, and even when the client asks
+// to view it, it leaves the server as a plain download with a neutral type.
+func TestIT_DangerousAttachmentIsNeverShownInline(t *testing.T) {
+	c := setupIT(t)
+	token := "tok" + secure.Token(6)
+	cl := c.login(c.user1, c.pass1)
+	c.deliver(c.user1, "Fatura "+token, "", "MIME-Version: 1.0", `Content-Type: multipart/mixed; boundary="b"`+"\r\n\r\n"+
+		"--b\r\nContent-Type: text/plain\r\n\r\nsegue\r\n"+
+		"--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"fatura.pdf.exe\"\r\n\r\nMZ-exemplo\r\n"+
+		"--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"contrato.pdf\"\r\n\r\n%PDF-exemplo\r\n"+
+		"--b--")
+	m := waitFor(t, cl, "INBOX", token)
+	body := apiCall(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v}`, m["id"]))
+	atts := body["message"].(map[string]any)["attachments"].([]any)
+	if len(atts) != 2 {
+		t.Fatalf("attachments = %v", atts)
+	}
+	for _, raw := range atts {
+		a := raw.(map[string]any)
+		name := a["name"].(string)
+		wantDanger := name == "fatura.pdf.exe"
+		if a["dangerous"] != wantDanger {
+			t.Errorf("%s: dangerous = %v, want %v", name, a["dangerous"], wantDanger)
+		}
+		resp, err := cl.http.Get(fmt.Sprintf("%s/api/attachment?m=INBOX&id=%v&part=%v&view=1", c.base, m["id"], a["index"]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		ct, disp := resp.Header.Get("Content-Type"), resp.Header.Get("Content-Disposition")
+		if wantDanger && (ct != "application/octet-stream" || !strings.HasPrefix(disp, "attachment")) {
+			t.Errorf("%s with view=1: served as %q / %q, want a neutral download", name, ct, disp)
+		}
+		if !wantDanger && (ct != "application/pdf" || !strings.HasPrefix(disp, "inline")) {
+			t.Errorf("%s with view=1: served as %q / %q, want an inline PDF", name, ct, disp)
+		}
+	}
+}
