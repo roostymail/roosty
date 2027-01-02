@@ -1,4 +1,4 @@
-import { createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import { createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
 import { senderLabel } from '../lib/sender'
 import { api, batch, setUnauthorizedHandler, Summary } from '../lib/api'
 import { navigate } from '../lib/router'
@@ -6,6 +6,8 @@ import { applyUserTheme, initials, me, setMe, shortDate, toast, updatePrefs, bra
 import { THEMES } from '../lib/theme'
 import Icon from '../components/Icon'
 import { askText, dialogOpen } from '../components/Dialog'
+import { openMenu } from '../components/Menu'
+import { deleteMessage, messageMenu } from './mail/actions'
 import { Brand } from '../components/Logo'
 import Reader from './mail/Reader'
 import Composer, { composer, openComposer } from './mail/Composer'
@@ -155,16 +157,30 @@ function Sidebar() {
   )
 }
 
-function Row(props: { m: Summary }) {
-  const m = () => props.m
+// The list is drawn by message id, not by message object: a message that
+// changes (read, favorite) stays the same line on screen, and keeps the
+// keyboard focus and the pointer where they were.
+function Row(props: { id: number; byId: () => Map<number, Summary> }) {
+  // A line may be asked about once more while it is leaving the list: it answers with what it last had.
+  const m = createMemo<Summary>((last) => props.byId().get(props.id) ?? last, props.byId().get(props.id)!)
   const who = () => {
     const sentBox = roleBox('sent')?.id === m().mailbox || roleBox('drafts')?.id === m().mailbox
     const a = sentBox ? m().to[0] : m().from[0]
     return (sentBox ? 'Para: ' : '') + senderLabel(a)
   }
+  const menu = (at: { x: number; y: number } | HTMLElement) => openMenu({ at, label: 'Ações da mensagem', entries: messageMenu(m()) })
+  const onKey = (e: KeyboardEvent & { currentTarget: HTMLElement }) => {
+    if (e.target !== e.currentTarget) return // a key on a button inside the row belongs to the button
+    if (e.key === 'Enter') openMessage(m())
+    else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      e.preventDefault()
+      menu(e.currentTarget)
+    }
+  }
   return (
     <div class="row" classList={{ unread: m().unread, selected: selected()?.id === m().id }} role="option" aria-selected={selected()?.id === m().id}
-      tabIndex={0} onClick={() => openMessage(m())} onKeyDown={(e) => e.key === 'Enter' && openMessage(m())}>
+      tabIndex={0} onClick={() => openMessage(m())} onKeyDown={onKey}
+      onContextMenu={(e) => { e.preventDefault(); menu({ x: e.clientX, y: e.clientY }) }}>
       <span class="avatar">{initials(senderLabel(m().from[0]))}</span>
       <div class="row-body">
         <div class="row-line">
@@ -176,6 +192,7 @@ function Row(props: { m: Summary }) {
           <span class="row-subject">{m().subject || '(sem assunto)'}</span>
           <Show when={m().hasAttachment}><Icon name="paperclip" size={14} class="muted" /></Show>
           <button class="icon-btn xs star" classList={{ on: m().flagged }} aria-label="Favorito" onClick={(e) => { e.stopPropagation(); setFlag(m(), 'flagged', !m().flagged) }}><Icon name="star" size={14} /></button>
+          <button class="icon-btn xs more desktop-only" aria-label="Mais ações" aria-haspopup="menu" onClick={(e) => { e.stopPropagation(); menu(e.currentTarget) }}><Icon name="more" size={14} /></button>
         </div>
         <div class="row-preview">{m().preview}</div>
       </div>
@@ -184,6 +201,7 @@ function Row(props: { m: Summary }) {
 }
 
 function MessageList() {
+  const byId = createMemo(() => new Map(messages().map((m) => [m.id, m])))
   return (
     <section class="list" aria-label="Mensagens">
       <div class="list-head">
@@ -201,7 +219,7 @@ function MessageList() {
         <Show when={messages().length || loading()} fallback={
           <div class="empty"><Icon name="inbox" size={40} /><p class="empty-title">Nada por aqui</p><p class="muted">{view().text ? 'Nenhum email corresponde à busca.' : 'As mensagens que chegarem aparecem aqui na hora.'}</p></div>
         }>
-          <For each={messages()}>{(m) => <Row m={m} />}</For>
+          <For each={messages().map((m) => m.id)}>{(id) => <Row id={id} byId={byId} />}</For>
           <Show when={loading() && !messages().length}>
             <For each={[1, 2, 3, 4, 5]}>{() => <div class="row skeleton-row"><span class="avatar" /><div class="row-body"><div class="skeleton" /><div class="skeleton short" /></div></div>}</For>
           </Show>
@@ -217,7 +235,7 @@ function MessageList() {
 
 const SHORTCUTS: [string, string][] = [
   ['j / k', 'Próxima / anterior'], ['Enter', 'Abrir'], ['u', 'Voltar para a lista'], ['c', 'Escrever'], ['r', 'Responder'],
-  ['a', 'Responder a todos'], ['f', 'Encaminhar'], ['e', 'Arquivar'], ['#', 'Excluir'], ['!', 'Spam'], ['s', 'Favorito'], ['/', 'Buscar'], ['?', 'Atalhos'],
+  ['a', 'Responder a todos'], ['f', 'Encaminhar'], ['e', 'Arquivar'], ['#', 'Excluir'], ['!', 'Spam'], ['s', 'Favorito'], ['Shift+F10', 'Ações da mensagem'], ['/', 'Buscar'], ['?', 'Atalhos'],
 ]
 
 export default function MailApp() {
@@ -263,7 +281,7 @@ export default function MailApp() {
       j: () => move(1), k: () => move(-1), u: closeMessage, c: () => openComposer('new'), '/': () => document.getElementById('search')?.focus(),
       '?': () => setHelp(!help()), Escape: () => setHelp(false),
       r: () => m && openComposer('reply'), a: () => m && openComposer('replyAll'), f: () => m && openComposer('forward'),
-      e: () => m && moveTo(m, 'archive', 'Mensagem arquivada'), '#': () => m && moveTo(m, 'destroy', 'Mensagem excluída'),
+      e: () => m && moveTo(m, 'archive', 'Mensagem arquivada'), '#': () => m && deleteMessage(m),
       '!': () => m && moveTo(m, 'junk', 'Movida para Spam'), s: () => m && setFlag(m, 'flagged', !m.flagged),
     }
     const fn = actions[e.key]

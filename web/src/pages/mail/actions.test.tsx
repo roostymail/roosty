@@ -1,0 +1,165 @@
+import { fireEvent, render, screen } from '@solidjs/testing-library'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { Dialogs } from '../../components/Dialog'
+import type { MenuEntry, MenuItem } from '../../components/Menu'
+import { setMe, setToasts, toasts } from '../../lib/state'
+import { allBoxes, bodyOf, summary } from '../../test/data'
+import { fakeServer, settle, type FakeServer } from '../../test/server'
+import { messageMenu } from './actions'
+import { composer, setComposer } from './Composer'
+import { messages, selected, setBody, setMailboxes, setMessages, setSelected, setTotal, setView } from './store'
+
+const labels = (entries: MenuEntry[]) => entries.map((e) => (e === 'separator' ? '—' : e.label))
+const pick = (entries: MenuEntry[], label: string) => {
+  const it = entries.find((e): e is MenuItem => e !== 'separator' && e.label === label)
+  if (!it) throw new Error(`no "${label}" in: ${labels(entries).join(', ')}`)
+  return it
+}
+const inBox = (mailbox: string, patch = {}) => summary(7, { mailbox, unread: false, ...patch })
+
+let srv: FakeServer
+beforeEach(() => {
+  setMailboxes(allBoxes())
+  setView({ mailbox: 'INBOX', title: 'Entrada' })
+  setMessages([summary(8), summary(7, { unread: false }), summary(6)])
+  setTotal(3)
+  setSelected(null)
+  setBody(null)
+  setComposer(null)
+  setToasts([])
+  setMe({ email: 'marina@roosty.test', prefs: {} })
+  window.innerWidth = 1280
+  srv = fakeServer({
+    'Email/set': () => ({ ok: true }),
+    'Email/body': (a) => bodyOf(summary(a.id, { mailbox: a.mailbox })),
+    'Mailbox/get': () => ({ list: allBoxes() }),
+  })
+})
+
+describe('messageMenu: what is offered', () => {
+  it('in the inbox: open, answer, mark, organize', () => {
+    expect(labels(messageMenu(inBox('INBOX')))).toEqual([
+      'Abrir', '—', 'Responder', 'Responder a todos', 'Encaminhar', '—',
+      'Marcar como não lida', 'Adicionar aos favoritos', '—', 'Arquivar', 'Marcar como spam', 'Excluir',
+    ])
+  })
+
+  it('the labels follow the state of the message', () => {
+    const m = messageMenu(inBox('INBOX', { unread: true, flagged: true }))
+    expect(labels(m)).toContain('Marcar como lida')
+    expect(labels(m)).toContain('Remover dos favoritos')
+  })
+
+  it('shows only shortcuts that exist, and marks what destroys', () => {
+    const m = messageMenu(inBox('INBOX'))
+    const keys = Object.fromEntries(m.filter((e): e is MenuItem => e !== 'separator').map((e) => [e.label, e.shortcut]))
+    expect(keys).toEqual({
+      Abrir: 'Enter', Responder: 'r', 'Responder a todos': 'a', Encaminhar: 'f', 'Marcar como não lida': undefined,
+      'Adicionar aos favoritos': 's', Arquivar: 'e', 'Marcar como spam': '!', Excluir: '#',
+    })
+    expect(m.filter((e): e is MenuItem => e !== 'separator' && !!e.danger).map((e) => e.label)).toEqual([])
+    expect(m.every((e) => e === 'separator' || e.icon)).toBe(true)
+  })
+
+  it.each([
+    ['Archive', { without: ['Arquivar'], has: ['Excluir', 'Marcar como spam'] }],
+    ['Sent', { without: ['Marcar como spam'], has: ['Arquivar', 'Responder'] }],
+    ['Drafts', { without: ['Responder', 'Responder a todos', 'Encaminhar', 'Marcar como spam', 'Arquivar'], has: ['Abrir', 'Excluir'] }],
+    ['Junk', { without: ['Marcar como spam', 'Arquivar'], has: ['Não é spam', 'Excluir'] }],
+    ['Trash', { without: ['Excluir', 'Arquivar', 'Marcar como spam'], has: ['Restaurar', 'Excluir definitivamente'] }],
+    ['Projetos', { without: ['Restaurar', 'Não é spam'], has: ['Arquivar', 'Marcar como spam', 'Excluir'] }],
+  ])('in %s the menu fits the folder', (box, { without, has }) => {
+    const got = labels(messageMenu(inBox(box)))
+    for (const l of has) expect(got, l).toContain(l)
+    for (const l of without) expect(got, l).not.toContain(l)
+    expect(got[0]).not.toBe('—')
+    expect(got.at(-1)).not.toBe('—')
+    expect(got.join(' ')).not.toContain('— —')
+  })
+
+  it('only the permanent deletion is marked as destructive', () => {
+    const m = messageMenu(inBox('Trash'))
+    expect(m.filter((e): e is MenuItem => e !== 'separator' && !!e.danger).map((e) => e.label)).toEqual(['Excluir definitivamente'])
+  })
+})
+
+describe('messageMenu: what each action does', () => {
+  const act = async (label: string, m = messages()[1]) => {
+    pick(messageMenu(m), label).run!()
+    await settle()
+  }
+
+  it('Abrir opens the message', async () => {
+    await act('Abrir')
+    expect(selected()?.id).toBe(7)
+    expect(srv.argsOf('Email/body')).toEqual([{ mailbox: 'INBOX', id: 7, allowRemote: false }])
+  })
+
+  it.each([
+    ['Responder', 'Re: Assunto 7', 'Ana Ribeiro <ana@roosty.test>'],
+    ['Responder a todos', 'Re: Assunto 7', 'Ana Ribeiro <ana@roosty.test>'],
+    ['Encaminhar', 'Fwd: Assunto 7', ''],
+  ])('%s opens the message first, then the composer about it', async (label, subject, to) => {
+    setSelected(summary(6))
+    setBody(bodyOf(summary(6)))
+    await act(label)
+    expect(selected()?.id).toBe(7)
+    expect([composer()?.subject, composer()?.to]).toEqual([subject, to])
+  })
+
+  it('answers nothing when the message could not be opened', async () => {
+    srv.on('Email/body', () => { throw new Error('esta mensagem é grande demais para abrir no webmail') })
+    await act('Responder')
+    expect(composer()).toBeNull()
+    expect(toasts().map((t) => t.text)).toEqual(['esta mensagem é grande demais para abrir no webmail'])
+  })
+
+  it('marks as unread and as read', async () => {
+    await act('Marcar como não lida')
+    expect(messages()[1].unread).toBe(true)
+    await act('Marcar como lida')
+    expect(messages()[1].unread).toBe(false)
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [7], seen: false }, { mailbox: 'INBOX', ids: [7], seen: true }])
+  })
+
+  it('adds to and removes from the favorites', async () => {
+    await act('Adicionar aos favoritos')
+    await act('Remover dos favoritos')
+    expect(srv.argsOf('Email/set').map((a) => a.flagged)).toEqual([true, false])
+  })
+
+  it.each([
+    ['Arquivar', 'INBOX', { moveToRole: 'archive' }, 'Mensagem arquivada'],
+    ['Marcar como spam', 'INBOX', { moveToRole: 'junk' }, 'Movida para Spam'],
+    ['Excluir', 'INBOX', { destroy: true }, 'Movida para a Lixeira'],
+    ['Não é spam', 'Junk', { moveToRole: 'inbox' }, 'Movida para a Entrada'],
+    ['Restaurar', 'Trash', { moveToRole: 'inbox' }, 'Movida para a Entrada'],
+  ])('%s takes the message out of the list and says where it went', async (label, box, args, said) => {
+    setMessages([summary(8, { mailbox: box }), summary(7, { mailbox: box, unread: false })])
+    await act(label)
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: box, ids: [7], ...args }])
+    expect(messages().map((m) => m.id)).toEqual([8])
+    expect(toasts().map((t) => t.text)).toEqual([said])
+  })
+
+  it('Excluir definitivamente asks first, and deletes only on a yes', async () => {
+    setMessages([summary(7, { mailbox: 'Trash', unread: false, subject: 'Fatura <b>vencida</b>' })])
+    render(() => <Dialogs />)
+    await act('Excluir definitivamente', messages()[0])
+    const q = screen.getByRole('dialog')
+    expect(q.textContent).toContain('Excluir definitivamente?')
+    expect(q.textContent).toContain('“Fatura <b>vencida</b>” será apagada para sempre. Não dá para desfazer.')
+    expect(q.querySelector('b')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([])
+    expect(messages()).toHaveLength(1)
+
+    await act('Excluir definitivamente', messages()[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }))
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'Trash', ids: [7], destroy: true }])
+    expect(messages()).toHaveLength(0)
+    expect(toasts().map((t) => t.text)).toEqual(['Mensagem excluída para sempre'])
+  })
+})

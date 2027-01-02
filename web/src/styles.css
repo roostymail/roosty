@@ -105,6 +105,19 @@ textarea.mono { font-family: ui-monospace, monospace; font-size: 13px; }
 .modal { background: var(--list); border-radius: 18px; padding: 20px 22px; width: min(520px, 100%); box-shadow: 0 20px 60px rgba(0,0,0,.3); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .modal h2 { margin: 0; font-size: 18px; }
+/* context menu (components/Menu.tsx): above the composer, below the questions */
+.ctx-menu { position: fixed; z-index: 92; min-width: 230px; max-width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; background: var(--list); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 32px rgba(0,0,0,.18); padding: 6px; }
+.ctx-title { padding: 6px 10px 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.ctx-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 7px; text-align: left; font-size: 0.93em; }
+.ctx-item:focus { background: var(--surface); outline: none; }
+.ctx-item[aria-disabled="true"] { color: var(--muted); opacity: .6; cursor: default; }
+.ctx-item.danger { color: var(--danger); }
+.ctx-item kbd { margin-left: auto; }
+.ctx-item .ctx-more { margin-left: auto; }
+.ctx-icon { flex: none; width: 16px; color: var(--muted); }
+.ctx-item.danger .ctx-icon { color: inherit; }
+.ctx-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-sep { height: 1px; background: var(--border); margin: 5px 4px; }
 /* questions of the app (components/Dialog.tsx): above the composer and the drawer */
 .dialog-scrim { z-index: 95; }
 .modal.dialog { width: min(420px, 100%); }
@@ -164,6 +177,8 @@ textarea.mono { font-family: ui-monospace, monospace; font-size: 13px; }
 .row.unread .row-date { color: var(--accent); font-weight: 600; }
 .row .star { opacity: 0; color: var(--muted); }
 .row:hover .star, .row .star.on { opacity: 1; }
+.row .more { opacity: 0; color: var(--muted); }
+.row:hover .more, .row:focus-within .more { opacity: 1; }
 :root[data-density='compact'] .row .avatar { width: 28px; height: 28px; font-size: 11px; }
 :root[data-density='compact'] .row-preview { display: none; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
