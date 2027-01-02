@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@solidjs/testing-library'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { settle } from '../test/server'
-import { askConfirm, askText, dialogOpen, Dialogs } from './Dialog'
+import { askConfirm, askText, dialogOpen, Dialogs, dismissDialog, askChoice, type Choice } from './Dialog'
 
 /** The page under the dialog: a button that had the focus before it opened. */
 function page() {
@@ -214,5 +214,183 @@ describe('askConfirm', () => {
     expect(dialog()!.textContent).toContain('<img src=x onerror=steal()> some')
     key('Escape')
     await answer
+  })
+})
+
+describe('askChoice', () => {
+  const FOLDERS = [
+    { id: 'Archive', label: 'Arquivo', icon: 'archive' },
+    { id: 'Clientes', label: 'Clientes' },
+    { id: 'Projetos/Acao', label: 'Projetos / Ação' },
+    { id: 'Junk', label: 'Spam' },
+  ]
+  const open = (extra = {}) => {
+    let answer: Choice | null | undefined
+    render(() => (
+      <>
+        <button>Mover</button>
+        <Dialogs />
+      </>
+    ))
+    const opener = screen.getByText('Mover')
+    opener.focus()
+    askChoice({ title: 'Mover para', label: 'Buscar pasta', options: FOLDERS, empty: 'Nenhuma pasta com esse nome.', ...extra }).then((a) => { answer = a })
+    const input = screen.getByLabelText('Buscar pasta') as HTMLInputElement
+    return { opener, input, answer: async () => { await Promise.resolve(); await Promise.resolve(); return answer } }
+  }
+  const options = () => screen.queryAllByRole('option').map((o) => o.textContent)
+  const active = () => screen.queryAllByRole('option').filter((o) => o.getAttribute('aria-selected') === 'true').map((o) => o.textContent)
+  const type = (input: HTMLInputElement, value: string) => fireEvent.input(input, { target: { value } })
+
+  it('shows the options under a search field that has the focus, as a combobox', () => {
+    const { input } = open()
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(dialog.textContent).toContain('Mover para')
+    expect(document.activeElement).toBe(input)
+    expect(input.getAttribute('role')).toBe('combobox')
+    expect(input.getAttribute('aria-expanded')).toBe('true')
+    const list = screen.getByRole('listbox')
+    expect(input.getAttribute('aria-controls')).toBe(list.id)
+    expect(options()).toEqual(['Arquivo', 'Clientes', 'Projetos / Ação', 'Spam'])
+    expect(active()).toEqual(['Arquivo'])
+    expect(input.getAttribute('aria-activedescendant')).toBe(screen.getAllByRole('option')[0].id)
+    expect(screen.getAllByRole('option')[0].querySelector('svg')).not.toBeNull()
+  })
+
+  it('typing filters, whatever the case or the accents, and the first match is the active one', () => {
+    const { input } = open()
+    type(input, 'ACAO')
+    expect(options()).toEqual(['Projetos / Ação'])
+    expect(active()).toEqual(['Projetos / Ação'])
+    type(input, 'e')
+    expect(options()).toEqual(['Clientes', 'Projetos / Ação'])
+    expect(active()).toEqual(['Clientes'])
+    type(input, '  ')
+    expect(options()).toHaveLength(4)
+  })
+
+  it('the arrows move the active option and go around, with the focus still in the field', () => {
+    const { input } = open()
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(active()).toEqual(['Clientes'])
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    expect(active()).toEqual(['Spam'])
+    expect(input.getAttribute('aria-activedescendant')).toBe(screen.getAllByRole('option')[3].id)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(active()).toEqual(['Arquivo'])
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('typing after moving down goes back to the first match', async () => {
+    const { input, answer } = open()
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    type(input, 'e')
+    expect(active()).toEqual(['Clientes'])
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await answer()).toEqual({ id: 'Clientes' })
+  })
+
+  it('Enter answers with the active option and gives the focus back', async () => {
+    const { opener, input, answer } = open()
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await answer()).toEqual({ id: 'Clientes' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('a click answers with that option', async () => {
+    const { answer } = open()
+    fireEvent.click(screen.getByRole('option', { name: 'Spam' }))
+    expect(await answer()).toEqual({ id: 'Junk' })
+  })
+
+  it('the pointer over an option makes it the active one', () => {
+    open()
+    fireEvent.mouseMove(screen.getByRole('option', { name: 'Spam' }))
+    expect(active()).toEqual(['Spam'])
+  })
+
+  it.each([
+    ['Escape', (input: HTMLInputElement) => fireEvent.keyDown(input, { key: 'Escape' })],
+    ['Cancelar', () => fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))],
+    ['a press outside', () => fireEvent.mouseDown(document.querySelector('.dialog-scrim')!)],
+  ])('%s answers null', async (_name, giveUp) => {
+    const { input, answer } = open()
+    giveUp(input)
+    expect(await answer()).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('says so when nothing matches, and Enter does nothing then', async () => {
+    const { input, answer } = open()
+    type(input, 'zzz')
+    expect(options()).toEqual([])
+    expect(screen.getByRole('status').textContent).toBe('Nenhuma pasta com esse nome.')
+    expect(input.hasAttribute('aria-activedescendant')).toBe(false)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await answer()).toBeUndefined()
+    expect(screen.queryByRole('dialog')).not.toBeNull()
+  })
+
+  describe('with the offer to create', () => {
+    const create = (text: string) => `Criar a pasta “${text}”`
+
+    it('offers the typed text as a new option, after the matches', async () => {
+      const { input, answer } = open({ create })
+      expect(options()).toHaveLength(4) // nothing typed, nothing to create
+      type(input, ' Cli ')
+      expect(options()).toEqual(['Clientes', 'Criar a pasta “Cli”'])
+      expect(active()).toEqual(['Clientes'])
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(await answer()).toEqual({ create: 'Cli' })
+    })
+
+    it('is the only option, and the active one, when nothing matches', async () => {
+      const { input, answer } = open({ create })
+      type(input, 'Fiscal 2027')
+      expect(options()).toEqual(['Criar a pasta “Fiscal 2027”'])
+      expect(screen.queryByRole('status')).toBeNull()
+      fireEvent.click(screen.getByRole('option'))
+      expect(await answer()).toEqual({ create: 'Fiscal 2027' })
+    })
+
+    it('does not offer to create what already exists, whatever the case or the accents', () => {
+      const { input } = open({ create })
+      type(input, 'clientes')
+      expect(options()).toEqual(['Clientes'])
+      type(input, 'projetos / acao')
+      expect(options()).toEqual(['Projetos / Ação'])
+    })
+
+    it('shows the typed text as text, never as markup', () => {
+      const { input } = open({ create })
+      type(input, '<img src=x onerror=alert(1)>')
+      expect(options()).toEqual(['Criar a pasta “<img src=x onerror=alert(1)>”'])
+      expect(screen.getByRole('dialog').querySelector('img')).toBeNull()
+    })
+  })
+
+  it('keeps the focus inside with Tab', () => {
+    const { input } = open()
+    const cancel = screen.getByRole('button', { name: 'Cancelar' })
+    cancel.focus()
+    const ev = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    cancel.dispatchEvent(ev)
+    expect(ev.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('counts as an open dialog, and can be dismissed', async () => {
+    const { answer } = open()
+    expect(dialogOpen()).toBe(true)
+    dismissDialog()
+    expect(await answer()).toBeNull()
+    expect(dialogOpen()).toBe(false)
   })
 })

@@ -5,7 +5,7 @@ import type { MenuEntry, MenuItem } from '../../components/Menu'
 import { setMe, setToasts, toasts } from '../../lib/state'
 import { allBoxes, bodyOf, summary } from '../../test/data'
 import { fakeServer, settle, type FakeServer } from '../../test/server'
-import { batchBar, messageMenu, menuTitle } from './actions'
+import { batchBar, folderNameProblem, messageMenu, menuTitle, moveToFolder } from './actions'
 import { composer, setComposer } from './Composer'
 import { clearPicked, messages, selected, setBody, setMailboxes, setMessages, setSelected, setTotal, setView } from './store'
 
@@ -41,7 +41,7 @@ describe('messageMenu: what is offered', () => {
   it('in the inbox: open, answer, mark, organize', () => {
     expect(labels(messageMenu(inBox('INBOX')))).toEqual([
       'Abrir', '—', 'Responder', 'Responder a todos', 'Encaminhar', '—',
-      'Marcar como não lida', 'Adicionar aos favoritos', '—', 'Arquivar', 'Marcar como spam', 'Excluir',
+      'Marcar como não lida', 'Adicionar aos favoritos', '—', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir',
     ])
   })
 
@@ -56,7 +56,7 @@ describe('messageMenu: what is offered', () => {
     const keys = Object.fromEntries(m.filter((e): e is MenuItem => e !== 'separator').map((e) => [e.label, e.shortcut]))
     expect(keys).toEqual({
       Abrir: 'Enter', Responder: 'r', 'Responder a todos': 'a', Encaminhar: 'f', 'Marcar como não lida': undefined,
-      'Adicionar aos favoritos': 's', Arquivar: 'e', 'Marcar como spam': '!', Excluir: '#',
+      'Adicionar aos favoritos': 's', Arquivar: 'e', 'Mover para…': 'v', 'Marcar como spam': '!', Excluir: '#',
     })
     expect(m.filter((e): e is MenuItem => e !== 'separator' && !!e.danger).map((e) => e.label)).toEqual([])
     expect(m.every((e) => e === 'separator' || e.icon)).toBe(true)
@@ -65,10 +65,10 @@ describe('messageMenu: what is offered', () => {
   it.each([
     ['Archive', { without: ['Arquivar'], has: ['Excluir', 'Marcar como spam'] }],
     ['Sent', { without: ['Marcar como spam'], has: ['Arquivar', 'Responder'] }],
-    ['Drafts', { without: ['Responder', 'Responder a todos', 'Encaminhar', 'Marcar como spam', 'Arquivar'], has: ['Abrir', 'Excluir'] }],
+    ['Drafts', { without: ['Responder', 'Responder a todos', 'Encaminhar', 'Marcar como spam', 'Arquivar', 'Mover para…'], has: ['Abrir', 'Excluir'] }],
     ['Junk', { without: ['Marcar como spam', 'Arquivar'], has: ['Não é spam', 'Excluir'] }],
     ['Trash', { without: ['Excluir', 'Arquivar', 'Marcar como spam'], has: ['Restaurar', 'Excluir definitivamente'] }],
-    ['Projetos', { without: ['Restaurar', 'Não é spam'], has: ['Arquivar', 'Marcar como spam', 'Excluir'] }],
+    ['Projetos', { without: ['Restaurar', 'Não é spam'], has: ['Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir'] }],
   ])('in %s the menu fits the folder', (box, { without, has }) => {
     const got = labels(messageMenu(inBox(box)))
     for (const l of has) expect(got, l).toContain(l)
@@ -185,12 +185,12 @@ describe('messageMenu: several messages', () => {
     const m = messageMenu(three())
     expect(labels(m)).toEqual([
       'Abrir', '—', 'Responder', 'Responder a todos', 'Encaminhar', '—',
-      'Marcar como lidas', 'Adicionar aos favoritos', '—', 'Arquivar', 'Marcar como spam', 'Excluir',
+      'Marcar como lidas', 'Adicionar aos favoritos', '—', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir',
     ])
     for (const l of ['Abrir', 'Responder', 'Responder a todos', 'Encaminhar']) {
       expect(pick(m, l), l).toMatchObject({ disabled: true, hint: 'Só com uma mensagem selecionada' })
     }
-    for (const l of ['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Marcar como spam', 'Excluir']) {
+    for (const l of ['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir']) {
       expect(pick(m, l).disabled, l).toBeFalsy()
     }
   })
@@ -252,14 +252,144 @@ describe('batchBar', () => {
   const names = (box: string, patch = {}) => batchBar([summary(8, { mailbox: box, ...patch }), summary(7, { mailbox: box, ...patch })]).map((e) => e.label)
 
   it('offers what can be done to several messages, by folder, and nothing that is turned off', () => {
-    expect(names('INBOX')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Marcar como spam', 'Excluir'])
-    expect(names('INBOX', { unread: false, flagged: true })).toEqual(['Marcar como não lidas', 'Remover dos favoritos', 'Arquivar', 'Marcar como spam', 'Excluir'])
-    expect(names('Sent')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Excluir'])
-    expect(names('Junk')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Não é spam', 'Excluir'])
-    expect(names('Trash')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Restaurar', 'Excluir definitivamente'])
+    expect(names('INBOX')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir'])
+    expect(names('INBOX', { unread: false, flagged: true })).toEqual(['Marcar como não lidas', 'Remover dos favoritos', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir'])
+    expect(names('Sent')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Mover para…', 'Excluir'])
+    expect(names('Junk')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Mover para…', 'Não é spam', 'Excluir'])
+    expect(names('Trash')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Restaurar', 'Mover para…', 'Excluir definitivamente'])
   })
 
   it('works for one message too', () => {
-    expect(batchBar([summary(8, { unread: false })]).map((e) => e.label)).toEqual(['Marcar como não lida', 'Adicionar aos favoritos', 'Arquivar', 'Marcar como spam', 'Excluir'])
+    expect(batchBar([summary(8, { unread: false })]).map((e) => e.label)).toEqual(['Marcar como não lida', 'Adicionar aos favoritos', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir'])
+  })
+})
+
+describe('moveToFolder', () => {
+  const two = () => [summary(8), summary(7, { unread: false })]
+  const shown = () => screen.getAllByRole('option').map((o) => o.textContent)
+  const ask = async (list = two()) => {
+    setMessages([...list, summary(5, { mailbox: list[0].mailbox })])
+    render(() => <Dialogs />)
+    const done = moveToFolder(list)
+    await settle()
+    return done
+  }
+
+  it('offers every folder but the one the messages are in and the drafts, by their names on screen', async () => {
+    ask()
+    await settle()
+    expect(screen.getByRole('dialog').textContent).toContain('Mover para')
+    expect(shown()).toEqual(['Enviados', 'Arquivo', 'Spam', 'Lixeira', 'Projetos'])
+  })
+
+  it('moves the messages to the folder that is chosen and says where they went', async () => {
+    const done = ask()
+    await settle()
+    fireEvent.click(screen.getByRole('option', { name: 'Projetos' }))
+    await done
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [8, 7], moveTo: 'Projetos' }])
+    expect(messages().map((m) => m.id)).toEqual([5])
+    expect(toasts().map((t) => t.text)).toEqual(['2 mensagens movidas para Projetos'])
+  })
+
+  it('says it in the singular for one message, with the name of a system folder as shown', async () => {
+    const done = ask([summary(8)])
+    await settle()
+    fireEvent.click(screen.getByRole('option', { name: 'Arquivo' }))
+    await done
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [8], moveTo: 'Archive' }])
+    expect(toasts().map((t) => t.text)).toEqual(['Movida para Arquivo'])
+  })
+
+  it('moves nothing when the user gives up', async () => {
+    const done = ask()
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    await done
+    expect(srv.calls).toEqual([])
+    expect(messages()).toHaveLength(3)
+  })
+
+  it('creates the folder that was typed, then moves the messages into it', async () => {
+    const list = allBoxes()
+    srv.on('Mailbox/create', (a) => { list.push({ id: `INBOX.${a.name}`, name: a.name, total: 0, unread: 0 }); return { ok: true } })
+    srv.on('Mailbox/get', () => ({ list: [...list] }))
+    const done = ask()
+    await settle()
+    fireEvent.input(screen.getByLabelText('Buscar pasta'), { target: { value: 'Fiscal 2027' } })
+    expect(shown()).toEqual(['Criar a pasta “Fiscal 2027”'])
+    fireEvent.click(screen.getByRole('option'))
+    await done
+    await settle()
+    expect(srv.argsOf('Mailbox/create')).toEqual([{ name: 'Fiscal 2027' }])
+    // the id is the one the server gave the new folder, not the name that was typed
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [8, 7], moveTo: 'INBOX.Fiscal 2027' }])
+    expect(toasts().map((t) => t.text)).toEqual(['2 mensagens movidas para Fiscal 2027'])
+    const order = srv.calls.map((c) => c.method)
+    expect(order.indexOf('Mailbox/create')).toBeLessThan(order.indexOf('Email/set'))
+  })
+
+  it('moves nothing when the folder cannot be created', async () => {
+    srv.on('Mailbox/create', () => { throw new Error('já existe uma pasta com esse nome') })
+    const done = ask()
+    await settle()
+    fireEvent.input(screen.getByLabelText('Buscar pasta'), { target: { value: 'Fiscal' } })
+    fireEvent.click(screen.getByRole('option', { name: 'Criar a pasta “Fiscal”' }))
+    await done
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([])
+    expect(messages()).toHaveLength(3)
+    expect(toasts().map((t) => [t.text, t.kind])).toEqual([['já existe uma pasta com esse nome', 'error']])
+  })
+
+  it('refuses a folder name that cannot be used, before asking the server', async () => {
+    const done = ask()
+    await settle()
+    fireEvent.input(screen.getByLabelText('Buscar pasta'), { target: { value: 'x'.repeat(101) } })
+    fireEvent.click(screen.getByRole('option'))
+    await done
+    await settle()
+    expect(srv.calls).toEqual([])
+    expect(toasts().map((t) => [t.text, t.kind])).toEqual([['O nome pode ter no máximo 100 caracteres.', 'error']])
+  })
+
+  it('says so when the new folder does not show up on the server', async () => {
+    srv.on('Mailbox/create', () => ({ ok: true }))
+    const done = ask()
+    await settle()
+    fireEvent.input(screen.getByLabelText('Buscar pasta'), { target: { value: 'Fantasma' } })
+    fireEvent.click(screen.getByRole('option'))
+    await done
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([])
+    expect(toasts().map((t) => [t.text, t.kind])).toEqual([['A pasta foi criada, mas não apareceu na lista. Atualize e tente mover de novo.', 'error']])
+  })
+
+  it('does nothing without messages', async () => {
+    render(() => <Dialogs />)
+    await moveToFolder([])
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('is what "Mover para…" in the menu does', async () => {
+    const list = two()
+    setMessages(list)
+    render(() => <Dialogs />)
+    pick(messageMenu(list), 'Mover para…').run!()
+    await settle()
+    fireEvent.click(screen.getByRole('option', { name: 'Lixeira' }))
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [8, 7], moveTo: 'Trash' }])
+  })
+})
+
+describe('folderNameProblem', () => {
+  it('accepts ordinary names and explains the ones it refuses', () => {
+    expect(folderNameProblem('Clientes 2027')).toBeUndefined()
+    expect(folderNameProblem('x'.repeat(100))).toBeUndefined()
+    expect(folderNameProblem('x'.repeat(101))).toBe('O nome pode ter no máximo 100 caracteres.')
+    expect(folderNameProblem('a\tb')).toBe('O nome tem caracteres que não podem ser usados.')
   })
 })

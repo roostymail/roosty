@@ -265,6 +265,46 @@ describe('Mail: shortcut help', () => {
   })
 })
 
+describe('Mail: the sidebar keeps its place', () => {
+  const item = (c: HTMLElement, name: string) => Array.from(c.querySelectorAll<HTMLElement>('.sidebar .nav-item')).find((b) => b.querySelector('.grow')!.textContent === name)!
+
+  it('a folder is the same button when the server sends the folders again, with the new count and the focus', async () => {
+    const { container } = await app()
+    const names = ['Entrada', 'Favoritos', 'Rascunhos', 'Arquivo', 'Projetos']
+    const before = names.map((n) => item(container, n))
+    expect(before.every(Boolean)).toBe(true)
+    before[0].focus()
+    setMailboxes(boxes().map((b) => (b.id === 'INBOX' ? { ...b, unread: 7 } : b.id === 'Projetos' ? { ...b, unread: 3 } : b)))
+    expect(names.map((n) => item(container, n))).toEqual(before)
+    expect(document.activeElement).toBe(before[0])
+    expect(before[0].querySelector('.count')!.textContent).toBe('7')
+    expect(before[4].querySelector('.count')!.textContent).toBe('3')
+  })
+
+  it('a new folder gets its button and the others stay', async () => {
+    const { container } = await app()
+    const inbox = item(container, 'Entrada')
+    const projetos = item(container, 'Projetos')
+    setMailboxes([...boxes(), { id: 'Clientes', name: 'Clientes', total: 0, unread: 0 }])
+    expect(item(container, 'Clientes')).toBeTruthy()
+    expect([item(container, 'Entrada'), item(container, 'Projetos')]).toEqual([inbox, projetos])
+    setMailboxes(boxes().filter((b) => b.id !== 'Projetos'))
+    expect(item(container, 'Projetos')).toBeUndefined()
+    expect(item(container, 'Clientes')).toBeUndefined()
+    expect(item(container, 'Entrada')).toBe(inbox)
+  })
+
+  it('a folder still opens after the folders were sent again', async () => {
+    const { container } = await app()
+    const projetos = item(container, 'Projetos')
+    setMailboxes(boxes())
+    fireEvent.click(projetos)
+    await settle()
+    expect(container.querySelector('.list-head h2')!.textContent).toBe('Projetos')
+    expect(projetos.classList.contains('active')).toBe(true)
+  })
+})
+
 describe('Mail: deleting', () => {
   it('the # shortcut sends the open message to the Trash', async () => {
     const { srv, container } = await app()
@@ -372,7 +412,7 @@ describe('Mail: picking several messages', () => {
     fireEvent.click(box(rows(container)[0]))
     fireEvent.click(box(rows(container)[2]))
     const names = Array.from(bar()!.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'))
-    expect(names).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Marcar como spam', 'Excluir', 'Limpar seleção'])
+    expect(names).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir', 'Limpar seleção'])
     const star = screen.getByRole('button', { name: 'Adicionar aos favoritos' })
     star.focus()
     fireEvent.click(star)
@@ -490,11 +530,38 @@ describe('Mail: picking several messages', () => {
     expect(bar()).toBeNull()
   })
 
+  it('v asks where to move the picked messages, or the open one', async () => {
+    const { srv, container } = await app()
+    fireEvent.click(box(rows(container)[1]))
+    fireEvent.click(box(rows(container)[2]))
+    fireEvent.keyDown(document.body, { key: 'v' })
+    await settle()
+    expect(screen.getByRole('dialog').textContent).toContain('Mover para')
+    fireEvent.click(screen.getByRole('option', { name: 'Projetos' }))
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [2, 1], moveTo: 'Projetos' }])
+    fireEvent.click(rows(container)[0])
+    await settle()
+    fireEvent.keyDown(document.body, { key: 'v' })
+    await settle()
+    fireEvent.click(screen.getByRole('option', { name: 'Arquivo' }))
+    await settle()
+    expect(srv.argsOf('Email/set').at(-1)).toEqual({ mailbox: 'INBOX', ids: [3], moveTo: 'Archive' })
+  })
+
+  it('v does nothing with no message open or picked', async () => {
+    await app()
+    fireEvent.keyDown(document.body, { key: 'v' })
+    await settle()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('the help lists the selection shortcuts', async () => {
     await app()
     fireEvent.keyDown(document.body, { key: '?' })
     const help = screen.getByRole('dialog', { name: 'Atalhos de teclado' }).textContent
     expect(help).toContain('xSelecionar')
+    expect(help).toContain('vMover para')
     expect(help).toContain('Ctrl+ASelecionar todas')
   })
 })

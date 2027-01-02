@@ -1,4 +1,5 @@
-import { createSignal, createUniqueId, onCleanup, onMount, Show } from 'solid-js'
+import { createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from 'solid-js'
+import Icon from './Icon'
 
 // Questions the app asks in its own window instead of the browser's
 // prompt() and confirm(): they follow the theme, work on touch screens, can
@@ -24,19 +25,35 @@ export interface YesNoQuestion {
   danger?: boolean
 }
 
+export interface ChoiceQuestion {
+  title: string
+  /** Label of the field that filters the options. */
+  label: string
+  placeholder?: string
+  options: { id: string; label: string; icon?: string }[]
+  /** Said when nothing matches what was typed. */
+  empty?: string
+  /** Offers what was typed as a new option; returns the label of that offer. */
+  create?: (text: string) => string
+}
+/** One of the options, or the text typed for a new one. */
+export type Choice = { id: string } | { create: string }
+
 type Open =
   | { kind: 'text'; q: TextQuestion; done: (answer: string | null) => void }
   | { kind: 'confirm'; q: YesNoQuestion; done: (answer: boolean) => void }
+  | { kind: 'choice'; q: ChoiceQuestion; done: (answer: Choice | null) => void }
 
 const [open, setOpen] = createSignal<Open | null>(null)
 
 /** True while a question is on screen. Page shortcuts must not run then. */
 export const dialogOpen = () => open() !== null
 
-function close(o: Open, answer: string | boolean | null) {
+function close(o: Open, answer: string | boolean | Choice | null) {
   if (open() === o) setOpen(null)
   if (o.kind === 'text') o.done(typeof answer === 'string' ? answer : null)
-  else o.done(answer === true)
+  else if (o.kind === 'confirm') o.done(answer === true)
+  else o.done(answer !== null && typeof answer === 'object' ? answer : null)
 }
 
 function ask(make: (done: (a: any) => void) => Open): Promise<any> {
@@ -56,7 +73,39 @@ export const askText = (q: TextQuestion): Promise<string | null> => ask((done) =
 /** Asks yes or no. Answers false when the user gives up. */
 export const askConfirm = (q: YesNoQuestion): Promise<boolean> => ask((done) => ({ kind: 'confirm', q, done }))
 
-function Box(props: { o: Open }) {
+/** Asks for one of a list, found by typing. Answers null when the user gives up. */
+export const askChoice = (q: ChoiceQuestion): Promise<Choice | null> => ask((done) => ({ kind: 'choice', q, done }))
+
+/** What every dialog does with the keyboard: Esc gives up, Tab stays inside, and the focus goes back afterwards. */
+function modal(o: Open, box: () => HTMLElement) {
+  let opener: Element | null = null
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      close(o, null)
+    } else if (e.key === 'Tab') {
+      // Keep the focus inside: wrap at both ends, and pull it back in if it got out.
+      const list = Array.from(box().querySelectorAll<HTMLElement>('input, button:not([disabled])'))
+      const first = list[0]
+      const last = list[list.length - 1]
+      const at = document.activeElement
+      if (!box().contains(at) || (e.shiftKey && at === first) || (!e.shiftKey && at === last)) {
+        e.preventDefault()
+        ;(e.shiftKey ? last : first).focus()
+      }
+    }
+  }
+  onMount(() => {
+    opener = document.activeElement
+    document.addEventListener('keydown', onKey, true)
+  })
+  onCleanup(() => {
+    document.removeEventListener('keydown', onKey, true)
+    if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
+  })
+}
+
+function Box(props: { o: Exclude<Open, { kind: 'choice' }> }) {
   const o = props.o
   const titleId = createUniqueId()
   const textId = createUniqueId()
@@ -68,37 +117,13 @@ function Box(props: { o: Open }) {
   let input: HTMLInputElement | undefined
   let cancel!: HTMLButtonElement
   let accept!: HTMLButtonElement
-  let opener: Element | null = null
 
-  const focusable = () => Array.from(box.querySelectorAll<HTMLElement>('input, button:not([disabled])'))
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      close(o, null)
-    } else if (e.key === 'Tab') {
-      // Keep the focus inside: wrap at both ends, and pull it back in if it got out.
-      const list = focusable()
-      const first = list[0]
-      const last = list[list.length - 1]
-      const at = document.activeElement
-      if (!box.contains(at) || (e.shiftKey && at === first) || (!e.shiftKey && at === last)) {
-        e.preventDefault()
-        ;(e.shiftKey ? last : first).focus()
-      }
-    }
-  }
-
+  modal(o, () => box)
   onMount(() => {
-    opener = document.activeElement
-    document.addEventListener('keydown', onKey, true)
     if (input) {
       input.focus()
       input.select()
     } else (o.kind === 'confirm' && o.q.danger ? cancel : accept).focus()
-  })
-  onCleanup(() => {
-    document.removeEventListener('keydown', onKey, true)
-    if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
   })
 
   const submit = (e: Event) => {
@@ -146,7 +171,82 @@ function Box(props: { o: Open }) {
   )
 }
 
+/** The same text without case or accents, so "acao" finds "Ação". */
+const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+
+function Picker(props: { o: Extract<Open, { kind: 'choice' }> }) {
+  const o = props.o
+  const q = o.q
+  const titleId = createUniqueId()
+  const inputId = createUniqueId()
+  const listId = createUniqueId()
+  const [text, setText] = createSignal('')
+  const [at, setAt] = createSignal(0)
+  let box!: HTMLDivElement
+  let input!: HTMLInputElement
+
+  // What is on the list: the options that match, then the offer to create what was typed.
+  const rows = createMemo(() => {
+    const typed = text().trim()
+    const want = fold(typed)
+    const found: { key: string; label: string; icon?: string; answer: Choice }[] = q.options
+      .filter((x) => fold(x.label).includes(want))
+      .map((x) => ({ key: `o:${x.id}`, label: x.label, icon: x.icon, answer: { id: x.id } }))
+    if (q.create && typed && !q.options.some((x) => fold(x.label) === want)) {
+      found.push({ key: 'new', label: q.create(typed), icon: 'folder', answer: { create: typed } })
+    }
+    return found
+  })
+  const rowId = (i: number) => `${listId}-${i}`
+  const move = (d: number) => rows().length && setAt((at() + d + rows().length) % rows().length)
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      move(e.key === 'ArrowDown' ? 1 : -1)
+      document.getElementById(rowId(at()))?.scrollIntoView?.({ block: 'nearest' })
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      const row = rows()[at()]
+      if (row) close(o, row.answer)
+    }
+  }
+
+  modal(o, () => box)
+  onMount(() => input.focus())
+
+  return (
+    <div class="modal-scrim dialog-scrim" onMouseDown={(e) => e.target === e.currentTarget && close(o, null)}>
+      <div ref={box} class="modal dialog picker" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+        <h2 id={titleId}>{q.title}</h2>
+        <div class="field">
+          <label for={inputId}>{q.label}</label>
+          <input
+            ref={input} id={inputId} type="text" role="combobox" aria-expanded="true" aria-controls={listId} aria-autocomplete="list"
+            aria-activedescendant={rows().length ? rowId(at()) : undefined} value={text()} placeholder={q.placeholder} autocomplete="off" spellcheck={false}
+            onInput={(e) => { setText(e.currentTarget.value); setAt(0) }} onKeyDown={onKey}
+          />
+        </div>
+        <div id={listId} class="picker-list" role="listbox" aria-label={q.title}>
+          <For each={rows()}>
+            {(row, i) => (
+              <div id={rowId(i())} class="picker-option" classList={{ on: at() === i() }} role="option" aria-selected={at() === i()}
+                onMouseMove={() => setAt(i())} onClick={() => close(o, row.answer)}>
+                <Show when={row.icon}><Icon name={row.icon!} size={16} /></Show>
+                <span>{row.label}</span>
+              </div>
+            )}
+          </For>
+        </div>
+        <Show when={!rows().length}><p class="dialog-text" role="status">{q.empty || 'Nada encontrado.'}</p></Show>
+        <div class="dialog-actions">
+          <button type="button" class="btn" onClick={() => close(o, null)}>Cancelar</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** Where the questions are drawn. Mounted once, at the top of the app. */
 export function Dialogs() {
-  return <Show when={open()} keyed>{(o) => <Box o={o} />}</Show>
+  return <Show when={open()} keyed>{(o) => (o.kind === 'choice' ? <Picker o={o} /> : <Box o={o} />)}</Show>
 }

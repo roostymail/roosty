@@ -1,13 +1,13 @@
 import { createEffect, createMemo, createResource, createSignal, For, Index, onCleanup, onMount, Show } from 'solid-js'
 import { senderLabel } from '../lib/sender'
-import { api, batch, setUnauthorizedHandler, Summary } from '../lib/api'
+import { api, batch, setUnauthorizedHandler, Summary, type Mailbox } from '../lib/api'
 import { navigate } from '../lib/router'
 import { applyUserTheme, initials, me, setMe, shortDate, toast, updatePrefs, brand } from '../lib/state'
 import { THEMES } from '../lib/theme'
 import Icon from '../components/Icon'
 import { askText, dialogOpen } from '../components/Dialog'
 import { openMenu } from '../components/Menu'
-import { archive, batchBar, deleteMessages, markJunk, menuTitle, messageMenu } from './mail/actions'
+import { archive, batchBar, deleteMessages, folderNameProblem, markJunk, menuTitle, messageMenu, moveToFolder } from './mail/actions'
 import { Brand } from '../components/Logo'
 import Reader from './mail/Reader'
 import Composer, { composer, openComposer } from './mail/Composer'
@@ -86,16 +86,37 @@ function TopBar() {
   )
 }
 
-/** What is wrong with a folder name, in words for the user. The server checks again. */
-function folderNameProblem(name: string) {
-  if (name.length > 100) return 'O nome pode ter no máximo 100 caracteres.'
-  if (/[\u0000-\u001f\u007f]/.test(name)) return 'O nome tem caracteres que não podem ser usados.'
+const isActive = (id: string, flagged = false) => screen() === 'mail' && view().mailbox === id && !!view().flagged === flagged && !view().text
+
+/**
+ * One folder of the sidebar (and "Favoritos" under the inbox). Drawn by folder
+ * id, like the messages: when the server sends the folders again, with new
+ * counts, each one stays the same button, with its focus.
+ */
+function Folder(props: { id: string }) {
+  // A folder may be asked about once more while it is leaving the list: it answers with what it last had.
+  const find = () => mailboxes().find((b) => b.id === props.id)
+  const m = createMemo<Mailbox>((last) => find() ?? last, find()!)
+  const name = () => (m().role && ROLE_LABEL[m().role!]) || m().name
+  const count = () => (m().role === 'drafts' ? m().total : m().unread)
+  return (
+    <>
+      <button class="nav-item" classList={{ active: isActive(props.id), sub: !m().role && !!m().parent }} onClick={() => openView({ mailbox: props.id, title: name() })}>
+        <Icon name={(m().role && ROLE_ICON[m().role!]) || 'folder'} /><span class="grow">{name()}</span>
+        <Show when={count()}><span class="count">{count()}</span></Show>
+      </button>
+      <Show when={m().role === 'inbox'}>
+        <button class="nav-item" classList={{ active: isActive(props.id, true) }} onClick={() => openView({ mailbox: props.id, flagged: true, title: 'Favoritos' })}>
+          <Icon name="star" /><span class="grow">Favoritos</span>
+        </button>
+      </Show>
+    </>
+  )
 }
 
 function Sidebar() {
   const sys = () => mailboxes().filter((m) => m.role)
   const custom = () => mailboxes().filter((m) => !m.role)
-  const isActive = (id: string, flagged = false) => screen() === 'mail' && view().mailbox === id && !!view().flagged === flagged && !view().text
   const [foldersOpen, setFoldersOpen] = createSignal(true)
   const newFolder = async () => {
     const name = await askText({ title: 'Nova pasta', label: 'Nome da pasta', confirm: 'Criar', validate: folderNameProblem })
@@ -114,21 +135,7 @@ function Sidebar() {
         <div class="mobile-only drawer-brand"><Brand /></div>
         <button class="compose-btn" onClick={() => { setDrawer(false); openComposer('new') }}><Icon name="pencil" />Escrever</button>
         <div class="nav">
-          <For each={sys()}>
-            {(m) => (
-              <>
-                <button class="nav-item" classList={{ active: isActive(m.id) }} onClick={() => openView({ mailbox: m.id, title: ROLE_LABEL[m.role!] || m.name })}>
-                  <Icon name={ROLE_ICON[m.role!] || 'folder'} /><span class="grow">{ROLE_LABEL[m.role!] || m.name}</span>
-                  <Show when={m.role === 'drafts' ? m.total : m.unread}><span class="count">{m.role === 'drafts' ? m.total : m.unread}</span></Show>
-                </button>
-                <Show when={m.role === 'inbox'}>
-                  <button class="nav-item" classList={{ active: isActive(m.id, true) }} onClick={() => openView({ mailbox: m.id, flagged: true, title: 'Favoritos' })}>
-                    <Icon name="star" /><span class="grow">Favoritos</span>
-                  </button>
-                </Show>
-              </>
-            )}
-          </For>
+          <For each={sys().map((m) => m.id)}>{(id) => <Folder id={id} />}</For>
         </div>
         <div class="divider" />
         <div class="nav-section">
@@ -139,14 +146,7 @@ function Sidebar() {
         </div>
         <Show when={foldersOpen()}>
           <div class="nav">
-            <For each={custom()} fallback={<p class="muted small nav-empty">Nenhuma pasta criada</p>}>
-              {(m) => (
-                <button class="nav-item" classList={{ active: isActive(m.id), sub: !!m.parent }} onClick={() => openView({ mailbox: m.id, title: m.name })}>
-                  <Icon name="folder" /><span class="grow">{m.name}</span>
-                  <Show when={m.unread}><span class="count">{m.unread}</span></Show>
-                </button>
-              )}
-            </For>
+            <For each={custom().map((m) => m.id)} fallback={<p class="muted small nav-empty">Nenhuma pasta criada</p>}>{(id) => <Folder id={id} />}</For>
           </div>
         </Show>
         <span class="grow" />
@@ -275,7 +275,7 @@ function MessageList() {
 
 const SHORTCUTS: [string, string][] = [
   ['j / k', 'Próxima / anterior'], ['Enter', 'Abrir'], ['u', 'Voltar para a lista'], ['c', 'Escrever'], ['r', 'Responder'],
-  ['a', 'Responder a todos'], ['f', 'Encaminhar'], ['e', 'Arquivar'], ['#', 'Excluir'], ['!', 'Spam'], ['s', 'Favorito'], ['x', 'Selecionar'], ['Ctrl+A', 'Selecionar todas'], ['Shift+I', 'Marcar como lida'], ['Shift+U', 'Marcar como não lida'], ['Shift+F10', 'Ações da mensagem'], ['/', 'Buscar'], ['?', 'Atalhos'],
+  ['a', 'Responder a todos'], ['f', 'Encaminhar'], ['e', 'Arquivar'], ['#', 'Excluir'], ['!', 'Spam'], ['s', 'Favorito'], ['v', 'Mover para'], ['x', 'Selecionar'], ['Ctrl+A', 'Selecionar todas'], ['Shift+I', 'Marcar como lida'], ['Shift+U', 'Marcar como não lida'], ['Shift+F10', 'Ações da mensagem'], ['/', 'Buscar'], ['?', 'Atalhos'],
 ]
 
 export default function MailApp() {
@@ -333,7 +333,7 @@ export default function MailApp() {
       x: () => focused && togglePick(focused),
       I: () => setFlagMany(some, 'seen', true), U: () => setFlagMany(some, 'seen', false),
       r: () => m && openComposer('reply'), a: () => m && openComposer('replyAll'), f: () => m && openComposer('forward'),
-      e: () => archive(some), '#': () => deleteMessages(some),
+      e: () => archive(some), '#': () => deleteMessages(some), v: () => moveToFolder(some),
       '!': () => markJunk(some), s: () => setFlagMany(some, 'flagged', !some.every((x) => x.flagged)),
     }
     const fn = actions[e.key]
