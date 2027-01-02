@@ -1,0 +1,491 @@
+//go:build integration
+
+// Integration tests of each API method against a real mail server: the paths
+// the first file does not walk, and what each method answers when it is asked
+// for something wrong. Run with `make itest`.
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// apiRaw runs one method and returns its result as it came, error included.
+func apiRaw(t *testing.T, cl *client, method, args string) map[string]any {
+	t.Helper()
+	code, body, _ := cl.do("POST", "/api", `{"calls":[["`+method+`",`+args+`,"x"]]}`, true)
+	if code != http.StatusOK {
+		t.Fatalf("%s: HTTP %d %v", method, code, body)
+	}
+	return body["results"].([]any)[0].([]any)[1].(map[string]any)
+}
+
+// apiErr runs one method that must fail and returns the message for the user.
+func apiErr(t *testing.T, cl *client, method, args string) string {
+	t.Helper()
+	res := apiRaw(t, cl, method, args)
+	msg, _ := res["error"].(string)
+	if msg == "" {
+		t.Fatalf("%s %s: expected an error, got %v", method, args, res)
+	}
+	return msg
+}
+
+func queryIDs(t *testing.T, cl *client, args string) ([]float64, float64) {
+	t.Helper()
+	q := apiCall(t, cl, "Email/query", args)
+	ids := []float64{}
+	for _, id := range q["ids"].([]any) {
+		ids = append(ids, id.(float64))
+	}
+	return ids, q["total"].(float64)
+}
+
+func summary(t *testing.T, cl *client, mailbox string, id any) map[string]any {
+	t.Helper()
+	list := apiCall(t, cl, "Email/get", fmt.Sprintf(`{"mailbox":%q,"ids":[%v]}`, mailbox, id))["list"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("Email/get %v in %s returned %d messages", id, mailbox, len(list))
+	}
+	return list[0].(map[string]any)
+}
+
+// A uid no mailbox in these tests ever reaches.
+const noSuchID = 4000000000
+
+func TestIT_MailboxCreate(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	name := "Projetos " + token
+	cl := c.login(c.user1, c.pass1)
+
+	apiCall(t, cl, "Mailbox/create", fmt.Sprintf(`{"name":%q}`, name))
+	var box map[string]any
+	for _, m := range apiCall(t, cl, "Mailbox/get", `{}`)["list"].([]any) {
+		if mb := m.(map[string]any); mb["name"] == name {
+			box = mb
+		}
+	}
+	if box == nil {
+		t.Fatalf("created folder %q is not listed", name)
+	}
+	if role, _ := box["role"].(string); role != "" {
+		t.Errorf("a folder made by the user has role %q", role)
+	}
+	if box["total"] != float64(0) || box["unread"] != float64(0) {
+		t.Errorf("new folder is not empty: %v", box)
+	}
+
+	// the new folder works as a destination
+	c.deliver(c.user1, "Para a pasta "+token, "corpo")
+	m := waitFor(t, cl, "INBOX", token)
+	apiCall(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%v],"moveTo":%q}`, m["id"], box["id"]))
+	if waitFor(t, cl, box["id"].(string), token) == nil || !gone(t, cl, "INBOX", token) {
+		t.Error("message was not moved into the new folder")
+	}
+
+	apiErr(t, cl, "Mailbox/create", fmt.Sprintf(`{"name":%q}`, name)) // already exists
+	for _, bad := range []string{`{"name":""}`, `{"name":"   "}`, `{}`, `{"name":"x","parent":"y"}`, `{"name":7}`} {
+		if msg := apiErr(t, cl, "Mailbox/create", bad); msg != "nome de pasta inválido" {
+			t.Errorf("Mailbox/create %s: error %q", bad, msg)
+		}
+	}
+}
+
+func TestIT_QueryPagesAndFilters(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	// One word shared by the five and one word of its own for each. Mail
+	// servers with full-text search (Dovecot) do not find phrases with
+	// one-character words reliably, so the tests search for whole words.
+	for i := 1; i <= 5; i++ {
+		own := itToken()
+		c.deliver(c.user1, "Pagina "+token+" "+own, "corpo")
+		waitFor(t, cl, "INBOX", own)
+	}
+	text := fmt.Sprintf(`"filter":{"text":%q}`, token)
+
+	all, total := queryIDs(t, cl, `{"mailbox":"INBOX",`+text+`}`)
+	if len(all) != 5 || total != 5 {
+		t.Fatalf("query = %v, total %v; want the 5 messages", all, total)
+	}
+	if !sort.SliceIsSorted(all, func(i, j int) bool { return all[i] > all[j] }) {
+		t.Errorf("not newest first: %v", all)
+	}
+	var paged []float64
+	for _, pos := range []int{0, 2, 4} {
+		ids, total := queryIDs(t, cl, fmt.Sprintf(`{"mailbox":"INBOX",%s,"position":%d,"limit":2}`, text, pos))
+		if total != 5 || len(ids) > 2 {
+			t.Errorf("page at %d: %v, total %v", pos, ids, total)
+		}
+		paged = append(paged, ids...)
+	}
+	if fmt.Sprint(paged) != fmt.Sprint(all) {
+		t.Errorf("pages %v do not add up to the whole list %v", paged, all)
+	}
+	if ids, total := queryIDs(t, cl, `{"mailbox":"INBOX",`+text+`,"position":99}`); len(ids) != 0 || total != 5 {
+		t.Errorf("past the end: %v, total %v", ids, total)
+	}
+
+	// filters
+	apiCall(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%v,%v],"seen":true}`, all[0], all[1]))
+	apiCall(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%v],"flagged":true}`, all[4]))
+	if ids, total := queryIDs(t, cl, fmt.Sprintf(`{"mailbox":"INBOX","filter":{"text":%q,"unread":true}}`, token)); len(ids) != 3 || total != 3 {
+		t.Errorf("unread filter: %v, total %v; want 3", ids, total)
+	}
+	if ids, _ := queryIDs(t, cl, fmt.Sprintf(`{"mailbox":"INBOX","filter":{"text":%q,"flagged":true}}`, token)); len(ids) != 1 || ids[0] != all[4] {
+		t.Errorf("flagged filter: %v, want [%v]", ids, all[4])
+	}
+	if ids, total := queryIDs(t, cl, fmt.Sprintf(`{"mailbox":"INBOX","filter":{"text":"nada%s"}}`, token)); len(ids) != 0 || total != 0 {
+		t.Errorf("search with no match: %v, total %v", ids, total)
+	}
+
+	// wrong questions
+	apiErr(t, cl, "Email/query", `{"mailbox":"Pasta que nao existe `+token+`"}`)
+	apiErr(t, cl, "Email/query", `{"mailbox":"INBOX","filter":{"text":"x","sql":"y"}}`)
+	apiErr(t, cl, "Email/query", `{"mailbox":"INBOX","limit":"muitos"}`)
+	if ids, _ := queryIDs(t, cl, `{"mailbox":"INBOX",`+text+`,"limit":100000}`); len(ids) != 5 {
+		t.Errorf("an absurd limit must fall back to the default, got %d messages", len(ids))
+	}
+}
+
+func TestIT_GetSummaries(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	c.deliver(c.user1, "Primeira "+token, "corpo da primeira")
+	c.deliver(c.user1, "Segunda "+token, "corpo da segunda")
+	a := waitFor(t, cl, "INBOX", "Primeira "+token)
+	b := waitFor(t, cl, "INBOX", "Segunda "+token)
+
+	list := apiCall(t, cl, "Email/get", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%v,%v,%d]}`, a["id"], b["id"], noSuchID))["list"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("got %d summaries, want the 2 that exist", len(list))
+	}
+	for _, item := range list {
+		m := item.(map[string]any)
+		from := m["from"].([]any)[0].(map[string]any)
+		to := m["to"].([]any)[0].(map[string]any)
+		if from["email"] != "remetente@exemplo.test" || from["name"] != "Remetente Teste" || to["email"] != c.user1 {
+			t.Errorf("from/to wrong: %v / %v", from, to)
+		}
+		if m["mailbox"] != "INBOX" || m["unread"] != true || m["flagged"] != false || m["hasAttachment"] != false {
+			t.Errorf("state wrong: %v", m)
+		}
+		if m["size"].(float64) <= 0 || m["date"] == "" || !strings.Contains(m["messageId"].(string), "@exemplo.test") {
+			t.Errorf("size, date or message id missing: %v", m)
+		}
+		if !strings.Contains(m["preview"].(string), "corpo da") {
+			t.Errorf("preview = %q", m["preview"])
+		}
+	}
+	if list := apiCall(t, cl, "Email/get", `{"mailbox":"INBOX","ids":[]}`)["list"].([]any); len(list) != 0 {
+		t.Errorf("no ids must give no messages, got %d", len(list))
+	}
+	apiErr(t, cl, "Email/get", `{"mailbox":"INBOX","ids":[-1]}`)
+	apiErr(t, cl, "Email/get", `{"mailbox":"INBOX","ids":"1"}`)
+	apiErr(t, cl, "Email/get", fmt.Sprintf(`{"mailbox":"Nao existe %s","ids":[1]}`, token))
+}
+
+func TestIT_BodyMarksAsReadAndRefusesWhatIsNotThere(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	c.deliver(c.user1, "Leitura "+token, "corpo")
+	m := waitFor(t, cl, "INBOX", token)
+
+	if summary(t, cl, "INBOX", m["id"])["unread"] != true {
+		t.Fatal("listing a message must not mark it as read")
+	}
+	body := apiCall(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v}`, m["id"]))
+	if body["hasHtml"] != false || body["blocked"] != float64(0) || body["remoteAllowed"] != false {
+		t.Errorf("plain text message described wrongly: %v", body)
+	}
+	if summary(t, cl, "INBOX", m["id"])["unread"] != false {
+		t.Error("opening a message must mark it as read")
+	}
+
+	apiErr(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%d}`, noSuchID))
+	apiErr(t, cl, "Email/body", `{"mailbox":"INBOX"}`)
+	apiErr(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"Nao existe %s","id":%v}`, token, m["id"]))
+	apiErr(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v,"raw":true}`, m["id"]))
+	// the connection is still good after the refusals
+	apiCall(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v}`, m["id"]))
+}
+
+func TestIT_SetFlagsRolesAndDestroy(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	for _, s := range []string{"Arquivar", "Lixo", "Spam", "Apagar", "Fica"} {
+		c.deliver(c.user1, s+" "+token, "corpo")
+	}
+	id := func(subject string) any { return waitFor(t, cl, "INBOX", subject+" "+token)["id"] }
+	set := func(args string) { t.Helper(); apiCall(t, cl, "Email/set", `{"mailbox":"INBOX",`+args+`}`) }
+
+	// flags, on and off, several in one call
+	a := id("Arquivar")
+	set(fmt.Sprintf(`"ids":[%v],"seen":true,"flagged":true`, a))
+	if m := summary(t, cl, "INBOX", a); m["unread"] != false || m["flagged"] != true {
+		t.Errorf("after seen+flagged: %v", m)
+	}
+	set(fmt.Sprintf(`"ids":[%v],"seen":false,"flagged":false`, a))
+	if m := summary(t, cl, "INBOX", a); m["unread"] != true || m["flagged"] != false {
+		t.Errorf("after clearing both: %v", m)
+	}
+
+	// each role folder is found, or made when the server does not have it
+	for subject, role := range map[string]string{"Arquivar": "archive", "Lixo": "trash", "Spam": "junk"} {
+		set(fmt.Sprintf(`"ids":[%v],"moveToRole":%q`, id(subject), role))
+		if waitFor(t, cl, boxByRole(t, cl, role), subject+" "+token) == nil || !gone(t, cl, "INBOX", subject+" "+token) {
+			t.Errorf("%s: message did not go to the %s folder", subject, role)
+		}
+	}
+
+	set(fmt.Sprintf(`"ids":[%v],"destroy":true`, id("Apagar")))
+	if !gone(t, cl, "INBOX", "Apagar "+token) {
+		t.Error("destroyed message is still in the inbox")
+	}
+
+	// wrong questions change nothing
+	for _, bad := range []string{
+		`{"mailbox":"INBOX","ids":[],"seen":true}`,
+		`{"mailbox":"INBOX","seen":true}`,
+		`{"mailbox":"INBOX","ids":[1],"seen":"sim"}`,
+		`{"mailbox":"INBOX","ids":[1],"expunge":true}`,
+		fmt.Sprintf(`{"mailbox":"Nao existe %s","ids":[1],"seen":true}`, token),
+	} {
+		apiErr(t, cl, "Email/set", bad)
+	}
+	stays := id("Fica")
+	apiErr(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%v],"moveTo":"Nao existe %s"}`, stays, token))
+	apiErr(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%v],"moveToRole":"inexistente"}`, stays))
+	if summary(t, cl, "INBOX", stays)["subject"] != "Fica "+token {
+		t.Error("a move that failed took the message out of the inbox")
+	}
+	// ids that are not there are not an error: the message may have been
+	// moved from another device a moment ago
+	apiCall(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%d],"seen":true}`, noSuchID))
+}
+
+func TestIT_TrustedSenderShowsRemoteImages(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	html := `<p>Oferta ` + token + `</p><img src="https://cdn.exemplo.test/banner.png" width="600" height="200">`
+	c.deliver(c.user1, "Imagens "+token, html, "MIME-Version: 1.0", "Content-Type: text/html; charset=utf-8")
+	m := waitFor(t, cl, "INBOX", token)
+	open := func(extra string) map[string]any {
+		t.Helper()
+		return apiCall(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v%s}`, m["id"], extra))
+	}
+
+	if b := open(""); b["blocked"] != float64(1) || b["remoteAllowed"] != false || strings.Contains(b["html"].(string), "/img/") {
+		t.Fatalf("remote image must be blocked by default: %v", b)
+	}
+	if b := open(`,"allowRemote":true`); b["remoteAllowed"] != true || b["blocked"] != float64(0) || !strings.Contains(b["html"].(string), `src="/img/`) {
+		t.Errorf("allowRemote must show the image through the proxy: %v", b)
+	}
+	if strings.Contains(open(`,"allowRemote":true`)["html"].(string), "cdn.exemplo.test") {
+		t.Error("the address of the image leaked into the page instead of going through the proxy")
+	}
+	if b := open(""); b["remoteAllowed"] != false {
+		t.Error("allowing once must not be remembered")
+	}
+
+	for _, bad := range []string{`{"email":"nao e um endereco"}`, `{"email":""}`, `{}`, `{"email":"a@b.test","all":true}`, `{"email":["a@b.test"]}`} {
+		if msg := apiErr(t, cl, "Sender/trust", bad); msg != "endereço inválido" {
+			t.Errorf("Sender/trust %s: error %q", bad, msg)
+		}
+	}
+	apiCall(t, cl, "Sender/trust", `{"email":"  Remetente@Exemplo.Test "}`)
+	apiCall(t, cl, "Sender/trust", `{"email":"remetente@exemplo.test"}`) // twice is the same as once
+	if b := open(""); b["remoteAllowed"] != true || b["blocked"] != float64(0) {
+		t.Errorf("a trusted sender's images must show without asking: %v", b)
+	}
+	_, me, _ := cl.do("GET", "/api/me", "", false)
+	trusted := me["prefs"].(map[string]any)["trustedSenders"].([]any)
+	n := 0
+	for _, s := range trusted {
+		if s == "remetente@exemplo.test" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("trusted senders = %v, want the address once, in lower case", trusted)
+	}
+
+	// trust belongs to the account that gave it
+	other := c.login(c.user2, c.pass2)
+	c.deliver(c.user2, "Imagens "+token, html, "MIME-Version: 1.0", "Content-Type: text/html; charset=utf-8")
+	m2 := waitFor(t, other, "INBOX", token)
+	if b := apiCall(t, other, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v}`, m2["id"])); b["remoteAllowed"] != false {
+		t.Error("one account's trusted sender was trusted for another account")
+	}
+}
+
+func TestIT_BatchReferencesAndErrors(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	c.deliver(c.user1, "Lote "+token, "corpo")
+	waitFor(t, cl, "INBOX", token)
+
+	// a later call uses the answer of an earlier one; a failed call does not
+	// stop the ones after it
+	code, body, _ := cl.do("POST", "/api", fmt.Sprintf(`{"calls":[
+		["Email/query",{"mailbox":"INBOX","filter":{"text":%q}},"q"],
+		["Email/get",{"mailbox":"INBOX","#ids":{"resultOf":"q","path":"/ids"}},"g"],
+		["Email/get",{"mailbox":"INBOX","#ids":{"resultOf":"nada","path":"/ids"}},"bad-ref"],
+		["Email/explode",{},"unknown"],
+		["Mailbox/get",{"extra":1},"ignored-args"],
+		["Mailbox/get",null,"null-args"],
+		["Email/query","texto","bad-args"]
+	]}`, token), true)
+	if code != http.StatusOK {
+		t.Fatalf("batch: HTTP %d %v", code, body)
+	}
+	results := body["results"].([]any)
+	if len(results) != 7 {
+		t.Fatalf("%d results for 7 calls", len(results))
+	}
+	at := func(i int) (string, map[string]any, string) {
+		r := results[i].([]any)
+		return r[0].(string), r[1].(map[string]any), r[2].(string)
+	}
+	if name, res, tag := at(1); name != "Email/get" || tag != "g" || len(res["list"].([]any)) != 1 {
+		t.Errorf("reference to an earlier result not resolved: %v", res)
+	} else if s := res["list"].([]any)[0].(map[string]any)["subject"]; s != "Lote "+token {
+		t.Errorf("wrong message through the reference: %v", s)
+	}
+	for i, want := range map[int]string{2: "referência", 3: "método desconhecido", 6: "argumentos inválidos"} {
+		_, res, _ := at(i)
+		if msg, _ := res["error"].(string); !strings.Contains(msg, want) {
+			t.Errorf("call %d: error %q, want one about %q", i, msg, want)
+		}
+	}
+	if _, res, _ := at(3); strings.Contains(res["error"].(string), "<") {
+		t.Errorf("error text: %v", res)
+	}
+	if _, res, tag := at(5); res["list"] == nil || tag != "null-args" {
+		t.Errorf("a call after failed ones must still run: %v", res)
+	}
+
+	// the envelope itself
+	many := strings.Repeat(`["Mailbox/get",{},"x"],`, 17)
+	for about, payload := range map[string]string{
+		"no calls":       `{"calls":[]}`,
+		"too many calls": `{"calls":[` + strings.TrimSuffix(many, ",") + `]}`,
+		"not JSON":       `{"calls":`,
+		"unknown field":  `{"calls":[["Mailbox/get",{},"x"]],"admin":true}`,
+		"wrong shape":    `{"calls":{"Mailbox/get":{}}}`,
+	} {
+		if code, _, _ := cl.do("POST", "/api", payload, true); code != http.StatusBadRequest {
+			t.Errorf("%s: HTTP %d, want 400", about, code)
+		}
+	}
+	if code, _, _ := newClient(t, c.base).do("POST", "/api", `{"calls":[["Mailbox/get",{},"x"]]}`, true); code != http.StatusUnauthorized {
+		t.Errorf("without a session: HTTP %d, want 401", code)
+	}
+	if code, _, _ := cl.do("POST", "/api", `{"calls":[["Mailbox/get",{},"x"]]}`, false); code != http.StatusForbidden {
+		t.Errorf("without the anti-forgery header: HTTP %d, want 403", code)
+	}
+}
+
+func TestIT_DraftIsReplacedNotDuplicated(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	apiCall(t, cl, "Email/saveDraft", fmt.Sprintf(`{"subject":"Inicial %s","html":"<p>um</p>","to":[%q]}`, token, c.user2))
+	drafts := boxByRole(t, cl, "drafts") // made by the first draft on a new account
+	first := waitFor(t, cl, drafts, "Inicial "+token)
+	if to := first["to"].([]any)[0].(map[string]any)["email"]; to != c.user2 {
+		t.Errorf("draft lost its recipient: %v", to)
+	}
+	apiCall(t, cl, "Email/saveDraft", fmt.Sprintf(`{"subject":"Revisada %s","html":"<p>dois</p>","replaceDraft":%v}`, token, first["id"]))
+	waitFor(t, cl, drafts, "Revisada "+token)
+	if ids, _ := queryIDs(t, cl, fmt.Sprintf(`{"mailbox":%q,"filter":{"text":%q}}`, drafts, token)); len(ids) != 1 {
+		t.Errorf("%d drafts after saving again, want 1", len(ids))
+	}
+	// nothing was sent to anyone
+	other := c.login(c.user2, c.pass2)
+	if !gone(t, other, "INBOX", token) {
+		t.Error("saving a draft delivered a message")
+	}
+	apiErr(t, cl, "Email/saveDraft", `{"subject":"x","html":"<p>x</p>","send":true}`)
+	apiErr(t, cl, "Email/saveDraft", `{"subject":"a\r\nBcc: x@evil.test","html":"<p>x</p>"}`)
+}
+
+func TestIT_SendCopiesReplyAndDraft(t *testing.T) {
+	c := setupIT(t)
+	c.needSMTP()
+	token := itToken()
+	marina := c.login(c.user1, c.pass1)
+	ana := c.login(c.user2, c.pass2)
+
+	// a draft that is then sent: the draft goes away, a copy lands in Sent,
+	// the hidden copy is delivered and its address is in nobody's headers
+	apiCall(t, marina, "Email/saveDraft", fmt.Sprintf(`{"subject":"Convite %s","html":"<p>rascunho</p>"}`, token))
+	drafts := boxByRole(t, marina, "drafts")
+	draft := waitFor(t, marina, drafts, token)
+	apiCall(t, marina, "Email/send", fmt.Sprintf(`{"fromName":"Marina Gonçalves","to":[%q],"bcc":[%q],"subject":"Convite %s","html":"<p>Vamos?</p>","replaceDraft":%v}`,
+		"Ana Ribeiro <"+c.user2+">", c.user1, token, draft["id"]))
+	if !gone(t, marina, drafts, token) {
+		t.Error("the draft stayed after the message was sent")
+	}
+	sent := waitFor(t, marina, boxByRole(t, marina, "sent"), token)
+	if sent["unread"] != false {
+		t.Error("the copy in Sent shows as unread")
+	}
+	got := waitFor(t, ana, "INBOX", token)
+	if from := got["from"].([]any)[0].(map[string]any); from["email"] != c.user1 || from["name"] != "Marina Gonçalves" {
+		t.Errorf("from = %v", from)
+	}
+	if to := got["to"].([]any)[0].(map[string]any); to["email"] != c.user2 || to["name"] != "Ana Ribeiro" {
+		t.Errorf("to = %v", to)
+	}
+	hidden := waitFor(t, marina, "INBOX", token) // the Bcc copy
+	for who, cl := range map[string]*client{"recipient": ana, "hidden copy": marina} {
+		m := got
+		if who == "hidden copy" {
+			m = hidden
+		}
+		msg := apiCall(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v}`, m["id"]))["message"].(map[string]any)
+		if len(msg["to"].([]any)) != 1 || len(msg["cc"].([]any)) != 0 {
+			t.Errorf("%s sees to=%v cc=%v; the hidden address must not appear", who, msg["to"], msg["cc"])
+		}
+	}
+
+	// a reply keeps the thread and reaches the visible copy too
+	original := apiCall(t, ana, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v}`, got["id"]))["message"].(map[string]any)
+	apiCall(t, ana, "Email/send", fmt.Sprintf(`{"fromName":"Ana Ribeiro","to":[%q],"cc":[%q],"subject":"Re: Convite %s","html":"<p>Vamos!</p>","inReplyTo":%q,"references":%q}`,
+		c.user1, c.user2, token, original["messageId"], original["messageId"]))
+	reply := waitFor(t, marina, "INBOX", "Re: Convite "+token)
+	rmsg := apiCall(t, marina, "Email/body", fmt.Sprintf(`{"mailbox":"INBOX","id":%v}`, reply["id"]))["message"].(map[string]any)
+	if !strings.Contains(rmsg["references"].(string), original["messageId"].(string)) {
+		t.Errorf("reply lost the thread: references %q, original %q", rmsg["references"], original["messageId"])
+	}
+	if cc := rmsg["cc"].([]any); len(cc) != 1 || cc[0].(map[string]any)["email"] != c.user2 {
+		t.Errorf("cc = %v", cc)
+	}
+	waitFor(t, ana, "INBOX", "Re: Convite "+token) // the copy to herself
+
+	// what must not be sent
+	for about, args := range map[string]string{
+		"no recipient":        fmt.Sprintf(`{"subject":"Recusada %s","html":"<p>x</p>"}`, token),
+		"not an address":      fmt.Sprintf(`{"to":["isto nao e um endereco"],"subject":"Recusada %s","html":"<p>x</p>"}`, token),
+		"header injection":    fmt.Sprintf(`{"to":[%q],"subject":"Recusada %s\r\nBcc: x@evil.test","html":"<p>x</p>"}`, c.user2, token),
+		"someone else's from": fmt.Sprintf(`{"to":[%q],"from":%q,"subject":"Recusada %s","html":"<p>x</p>"}`, c.user2, c.user2, token),
+		"unknown upload":      fmt.Sprintf(`{"to":[%q],"subject":"Recusada %s","html":"<p>x</p>","attachments":["AAAAAAAAAAAAAAAA"]}`, c.user2, token),
+		"upload path":         fmt.Sprintf(`{"to":[%q],"subject":"Recusada %s","html":"<p>x</p>","attachments":["../../roosty.db"]}`, c.user2, token),
+	} {
+		apiErr(t, marina, "Email/send", args)
+		if !gone(t, ana, "INBOX", "Recusada "+token) {
+			t.Errorf("%s: a message was delivered anyway", about)
+		}
+	}
+}

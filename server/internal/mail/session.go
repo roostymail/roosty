@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -213,11 +214,15 @@ func (s *Session) Query(mailbox string, f Filter, position, limit int) ([]uint32
 	}
 	var uids []uint32
 	if s.c.Caps().Has(imap.CapSort) {
+		// Oldest first, then turned around here. Asking the server for the
+		// reverse order leaves messages that arrived in the same second in
+		// ascending order among themselves, so a burst showed up backwards.
 		res, err := s.c.UIDSort(&imapclient.SortOptions{SearchCriteria: crit,
-			SortCriteria: []imapclient.SortCriterion{{Key: imapclient.SortKeyArrival, Reverse: true}}}).Wait()
+			SortCriteria: []imapclient.SortCriterion{{Key: imapclient.SortKeyArrival}}}).Wait()
 		if err != nil {
 			return nil, 0, err
 		}
+		slices.Reverse(res)
 		uids = res
 	} else {
 		res, err := s.c.UIDSearch(crit, nil).Wait()
