@@ -457,22 +457,68 @@ func (s *Session) SetFlag(mailbox string, ids []uint32, flag imap.Flag, on bool)
 }
 
 // Move moves messages to another mailbox, with a COPY fallback.
-func (s *Session) Move(mailbox string, ids []uint32, dest string) error {
+// Move takes messages to another mailbox. It answers with the ids they have
+// there, when the server says so: that is what lets a move be undone.
+func (s *Session) Move(mailbox string, ids []uint32, dest string) ([]uint32, error) {
 	if err := ValidMailbox(dest); err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.selectBox(mailbox); err != nil {
-		return err
+		return nil, err
 	}
 	set := toUIDSet(ids)
 	if s.c.Caps().Has(imap.CapMove) {
-		_, err := s.c.Move(set, dest).Wait()
-		return err
+		data, err := s.c.Move(set, dest).Wait()
+		if err != nil || data == nil {
+			return nil, err
+		}
+		// The set is of UIDs only when the server answered with COPYUID.
+		dst, _ := data.DestUIDs.(imap.UIDSet)
+		return destUIDs(len(ids), dst), nil
 	}
-	if _, err := s.c.Copy(set, dest).Wait(); err != nil {
-		return err
+	data, err := s.c.Copy(set, dest).Wait()
+	if err != nil {
+		return nil, err
 	}
-	return s.expunge(set)
+	var moved []uint32
+	if data != nil {
+		moved = destUIDs(len(ids), data.DestUIDs)
+	}
+	return moved, s.expunge(set)
+}
+
+// destUIDs reads the new ids out of a server's answer to a move. The answer
+// is believed only when it has exactly one id for each message moved: a set
+// that is open, repeated, too small or too large gives nothing, and is never
+// expanded beyond the number of messages asked for.
+func destUIDs(want int, set imap.UIDSet) []uint32 {
+	if want <= 0 {
+		return nil
+	}
+	out := make([]uint32, 0, want)
+	for _, r := range set {
+		lo, hi := uint32(r.Start), uint32(r.Stop)
+		if lo == 0 || hi == 0 { // "*": whatever is last, not an id
+			return nil
+		}
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		if int64(hi-lo)+1 > int64(want-len(out)) { // more ids than messages left to account for
+			return nil
+		}
+		for u := lo; ; u++ {
+			out = append(out, u)
+			if u == hi {
+				break
+			}
+		}
+	}
+	slices.Sort(out)
+	if len(slices.Compact(slices.Clone(out))) != want { // too few, or the same id twice
+		return nil
+	}
+	return out
 }
 
 func (s *Session) expunge(set imap.UIDSet) error {
@@ -485,22 +531,25 @@ func (s *Session) expunge(set imap.UIDSet) error {
 	return s.c.Expunge().Close()
 }
 
-// Destroy moves messages to Trash, or deletes them for good when already there.
-func (s *Session) Destroy(mailbox string, ids []uint32) error {
+// Destroy moves messages to Trash, or deletes them for good when already
+// there. When they were moved, it answers with the Trash mailbox and the ids
+// they have there, as Move does.
+func (s *Session) Destroy(mailbox string, ids []uint32) (string, []uint32, error) {
 	if err := ValidMailbox(mailbox); err != nil {
-		return err
+		return "", nil, err
 	}
 	trash, err := s.FindRole("trash", true)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	if mailbox == trash {
 		if err := s.selectBox(mailbox); err != nil {
-			return err
+			return "", nil, err
 		}
-		return s.expunge(toUIDSet(ids))
+		return "", nil, s.expunge(toUIDSet(ids))
 	}
-	return s.Move(mailbox, ids, trash)
+	moved, err := s.Move(mailbox, ids, trash)
+	return trash, moved, err
 }
 
 // Append stores a message in a mailbox.

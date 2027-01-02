@@ -67,8 +67,9 @@ func TestSession_RefusesBadMailboxBeforeTouchingTheServer(t *testing.T) {
 		"Raw":           func() error { _, _, err := s.Raw(evil, 1); return err },
 		"Message":       func() error { _, err := s.Message(evil, 1, false); return err },
 		"SetFlag":       func() error { return s.SetFlag(evil, []uint32{1}, "\\Seen", true) },
-		"Move source":   func() error { return s.Move(evil, []uint32{1}, "Arquivo") },
-		"Destroy":       func() error { return s.Destroy(evil, []uint32{1}) },
+		"Move source":   func() error { _, err := s.Move(evil, []uint32{1}, "Arquivo"); return err },
+		"Move target":   func() error { _, err := s.Move("INBOX", []uint32{1}, evil); return err },
+		"Destroy":       func() error { _, _, err := s.Destroy(evil, []uint32{1}); return err },
 		"Append":        func() error { return s.Append(evil, []byte("x"), nil) },
 		"CreateMailbox": func() error { return s.CreateMailbox(evil) },
 	}

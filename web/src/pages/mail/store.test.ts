@@ -1,10 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { setToasts, toasts } from '../../lib/state'
 import { fakeServer, settle, type FakeServer } from '../../test/server'
 import { bodyOf, boxes, summary } from '../../test/data'
 import {
   body, closeMessage, drawer, loadMailboxes, loadMessages, loading, mailboxes, messages, moveTo, openMessage, openView,
-  clearPicked, moveMany, pickAll, picked, pickedMessages, pickOnly, pickRange, setFlagMany, togglePick,
+  canUndo, clearPicked, forgetUndo, moveMany, undoLast, pickAll, picked, pickedMessages, pickOnly, pickRange, setFlagMany, togglePick,
   roleBox, screen, selected, setBody, setDrawer, setFlag, setMailboxes, setMessages, setScreen, setSelected, setTotal, setView, total, view,
 } from './store'
 
@@ -35,6 +35,7 @@ beforeEach(() => {
   setDrawer(false)
   setToasts([])
   clearPicked()
+  forgetUndo()
   window.innerWidth = 1280
 })
 
@@ -534,5 +535,198 @@ describe('moveMany', () => {
     expect(errors()).toEqual(['a pasta Arquivo não existe'])
     expect(toasts()).toHaveLength(1)
     expect(ids()).toEqual([3, 2, 1])
+  })
+})
+
+describe('undo', () => {
+  const five = () => setMessages([5, 4, 3, 2, 1].map((n) => summary(n)))
+  /** A server that says where moved messages went: to Archive, with ids 100 higher. */
+  const moving = () => {
+    const srv = mailServer(5)
+    srv.on('Email/set', (a) => (a.moveToRole || a.moveTo || a.destroy
+      ? { ok: true, moved: { mailbox: a.moveTo || (a.destroy ? 'Trash' : 'Archive'), ids: a.ids.map((i: number) => i + 100) } }
+      : { ok: true }))
+    return srv
+  }
+  const notices = () => toasts().map((t) => [t.text, t.action?.label])
+
+  describe('of a move', () => {
+    it('the notice offers to undo when the server said where the messages went', async () => {
+      moving()
+      five()
+      await moveMany(messages().slice(0, 2), 'archive', '2 mensagens arquivadas')
+      expect(notices()).toEqual([['2 mensagens arquivadas', 'Desfazer']])
+      expect(canUndo()).toBe(true)
+    })
+
+    it('undoing moves them back from where they are, with the ids they have there, and shows the folder again', async () => {
+      const srv = moving()
+      five()
+      await moveMany(messages().slice(0, 2), 'archive', '2 mensagens arquivadas')
+      await settle()
+      srv.calls.length = 0
+      toasts()[0].action!.run()
+      await settle()
+      expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'Archive', ids: [105, 104], moveTo: 'INBOX' }])
+      expect(srv.calls.map((c) => c.method).sort()).toEqual(['Email/get', 'Email/query', 'Email/set', 'Mailbox/get'])
+      expect(ids()).toEqual([5, 4, 3, 2, 1]) // what the server now has
+      expect(notices()).toEqual([['Ação desfeita', undefined]])
+      expect(canUndo()).toBe(false)
+    })
+
+    it('undoLast does the same as the button, and only once', async () => {
+      const srv = moving()
+      five()
+      await moveMany([messages()[0]], 'destroy', 'Movida para a Lixeira')
+      expect(await undoLast()).toBe(true)
+      await settle()
+      expect(srv.argsOf('Email/set').at(-1)).toEqual({ mailbox: 'Trash', ids: [105], moveTo: 'INBOX' })
+      expect(notices()).toEqual([['Ação desfeita', undefined]]) // the notice with the button is gone
+      expect(await undoLast()).toBe(false)
+      expect(srv.argsOf('Email/set')).toHaveLength(2)
+    })
+
+    it('takes each message back to the folder it came from', async () => {
+      const srv = moving()
+      const list = [summary(3), summary(9, { mailbox: 'Projetos' }), summary(1)]
+      setMessages(list)
+      await moveMany(list, 'archive', 'x')
+      await undoLast()
+      expect(srv.argsOf('Email/set').slice(2)).toEqual([
+        { mailbox: 'Archive', ids: [103, 101], moveTo: 'INBOX' },
+        { mailbox: 'Archive', ids: [109], moveTo: 'Projetos' },
+      ])
+      expect(srv.batches - 2).toBeLessThanOrEqual(3) // one request for the way back, then the refresh
+    })
+
+    it.each([
+      ['says nothing about where they went', () => ({ ok: true })],
+      ['gives fewer ids than messages', (a: any) => ({ ok: true, moved: { mailbox: 'Archive', ids: a.ids.slice(1) } })],
+      ['gives ids that are not numbers', (a: any) => ({ ok: true, moved: { mailbox: 'Archive', ids: a.ids.map(String) } })],
+      ['gives ids that cannot exist', (a: any) => ({ ok: true, moved: { mailbox: 'Archive', ids: a.ids.map(() => -1) } })],
+      ['names no folder', (a: any) => ({ ok: true, moved: { mailbox: '', ids: a.ids } })],
+      ['names something that is not a folder', (a: any) => ({ ok: true, moved: { mailbox: { toString: () => 'INBOX' }, ids: a.ids } })],
+      ['sends something else', () => ({ ok: true, moved: 'Archive' })],
+    ])('offers no undo when the server %s', async (_name, answer) => {
+      const srv = mailServer(5)
+      srv.on('Email/set', answer)
+      five()
+      await moveMany(messages().slice(0, 2), 'archive', '2 mensagens arquivadas')
+      expect(notices()).toEqual([['2 mensagens arquivadas', undefined]])
+      expect(canUndo()).toBe(false)
+      expect(await undoLast()).toBe(false)
+      expect(srv.argsOf('Email/set')).toHaveLength(1)
+    })
+
+    it('offers none when one of the folders is missing from the answer', async () => {
+      const srv = mailServer(5)
+      srv.on('Email/set', (a) => (a.mailbox === 'INBOX' ? { ok: true, moved: { mailbox: 'Archive', ids: a.ids } } : { ok: true }))
+      const list = [summary(3), summary(9, { mailbox: 'Projetos' })]
+      setMessages(list)
+      await moveMany(list, 'archive', 'x')
+      expect(canUndo()).toBe(false)
+    })
+
+    it('a move that failed leaves nothing to undo, not even an older action', async () => {
+      const srv = moving()
+      five()
+      await moveMany([messages()[0]], 'archive', 'x')
+      srv.on('Email/set', () => { throw new Error('a pasta Arquivo não existe') })
+      await moveMany([messages()[0]], 'archive', 'x')
+      expect(canUndo()).toBe(false)
+    })
+
+    it('a newer action takes the place of the older one', async () => {
+      const srv = moving()
+      five()
+      await moveMany([messages()[0]], 'archive', 'a')
+      await moveMany([messages()[0]], 'junk', 'b')
+      await undoLast()
+      expect(srv.argsOf('Email/set').at(-1)).toEqual({ mailbox: 'Archive', ids: [104], moveTo: 'INBOX' })
+      expect(await undoLast()).toBe(false)
+      expect(toasts().filter((t) => t.action)).toEqual([]) // the button of the older notice went with it
+    })
+
+    it('lasts six seconds, like the notice', async () => {
+      const now = vi.spyOn(Date, 'now')
+      now.mockReturnValue(1_000_000)
+      const srv = moving()
+      five()
+      await moveMany([messages()[0]], 'archive', 'x')
+      now.mockReturnValue(1_005_900)
+      expect(canUndo()).toBe(true)
+      now.mockReturnValue(1_006_100)
+      expect(canUndo()).toBe(false)
+      expect(await undoLast()).toBe(false)
+      expect(srv.argsOf('Email/set')).toHaveLength(1)
+    })
+
+    it('the notice stays six seconds', async () => {
+      vi.useFakeTimers()
+      moving()
+      five()
+      const done = moveMany([messages()[0]], 'archive', 'Mensagem arquivada')
+      await vi.advanceTimersByTimeAsync(5900)
+      await done
+      expect(notices()).toEqual([['Mensagem arquivada', 'Desfazer']])
+      await vi.advanceTimersByTimeAsync(200)
+      expect(notices()).toEqual([])
+    })
+
+    it('says so when the way back fails, and shows what the server has', async () => {
+      const srv = moving()
+      five()
+      await moveMany([messages()[0]], 'archive', 'x')
+      await settle()
+      srv.on('Email/set', () => { throw new Error('a mensagem não está mais lá') })
+      expect(await undoLast()).toBe(true)
+      await settle()
+      expect(errors()).toEqual(['a mensagem não está mais lá'])
+      expect(ids()).toEqual([5, 4, 3, 2, 1])
+      expect(canUndo()).toBe(false)
+    })
+  })
+
+  describe('of a mark', () => {
+    it('puts back only the messages that had changed', async () => {
+      const srv = mailServer(0)
+      setMailboxes(boxes())
+      setMessages([summary(3), summary(2, { unread: false }), summary(1)])
+      await setFlagMany(messages(), 'seen', true)
+      expect(toasts()).toEqual([]) // marking is quiet: no notice
+      expect(canUndo()).toBe(true)
+      expect(await undoLast()).toBe(true)
+      expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [3, 2, 1], seen: true }, { mailbox: 'INBOX', ids: [3, 1], seen: false }])
+      expect(messages().map((m) => m.unread)).toEqual([true, false, true])
+      expect(roleBox('inbox')!.unread).toBe(2)
+      expect(await undoLast()).toBe(false) // undoing is not itself something to undo
+    })
+
+    it('works for favorites, and does nothing when nothing had changed', async () => {
+      const srv = mailServer(0)
+      setMessages([summary(3, { flagged: true }), summary(2)])
+      await setFlagMany(messages(), 'flagged', true)
+      await undoLast()
+      expect(srv.argsOf('Email/set').at(-1)).toEqual({ mailbox: 'INBOX', ids: [2], flagged: false })
+      await setFlagMany(messages(), 'flagged', false)
+      await setFlagMany(messages(), 'flagged', false)
+      expect(canUndo()).toBe(false)
+    })
+
+    it('a mark that was refused leaves nothing to undo', async () => {
+      const srv = mailServer(3)
+      await loadMessages()
+      srv.on('Email/set', () => { throw new Error('somente leitura') })
+      await setFlagMany(messages(), 'flagged', true)
+      expect(canUndo()).toBe(false)
+    })
+  })
+
+  it('opening a message is not something to undo', async () => {
+    mailServer(3)
+    setMailboxes(boxes())
+    await loadMessages()
+    await openMessage(messages()[0])
+    expect(canUndo()).toBe(false)
   })
 })

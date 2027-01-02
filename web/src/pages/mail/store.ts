@@ -1,6 +1,6 @@
 import { batch as solidBatch, createSignal } from 'solid-js'
 import { batch, Body, Mailbox, Summary } from '../../lib/api'
-import { toast } from '../../lib/state'
+import { toast, setToasts, type Toast } from '../../lib/state'
 
 export interface View { mailbox: string; flagged?: boolean; unread?: boolean; text?: string; title: string }
 
@@ -156,24 +156,69 @@ function byMailbox(list: Summary[]) {
   return [...groups]
 }
 
-/** One request with one change for each folder. */
-function setMany(list: Summary[], change: Record<string, unknown>) {
-  return batch(byMailbox(list).map(([mailbox, ids], i) => ['Email/set', { mailbox, ids, ...change }, `s${i}`]))
+/** One request with one change for each folder. Answers with what the server said for each. */
+async function setMany(list: Summary[], change: Record<string, unknown>) {
+  const groups = byMailbox(list)
+  const r = await batch(groups.map(([mailbox, ids], i) => ['Email/set', { mailbox, ids, ...change }, `s${i}`]))
+  return groups.map(([mailbox, ids], i) => ({ mailbox, ids, answer: r[`s${i}`] as unknown }))
+}
+
+// ---- undo ----
+// The last action can be taken back for a few seconds: with the button of its
+// notice, or with Ctrl/⌘+Z. Only the last one: a new action replaces it.
+
+const UNDO_MS = 6000
+interface Undo { run: () => Promise<void>; until: number; action?: Toast['action'] }
+let last: Undo | null = null
+
+export const canUndo = () => last !== null && Date.now() <= last.until
+
+/** Forgets the action that could be undone, and takes its notice off the screen. */
+export function forgetUndo() {
+  const action = last?.action
+  last = null
+  if (action) setToasts((l) => l.filter((t) => t.action !== action))
+}
+
+/** Takes the last action back. Answers false when there is none, or it is too late. */
+export async function undoLast(): Promise<boolean> {
+  const u = canUndo() ? last : null
+  forgetUndo()
+  if (!u) return false
+  await u.run()
+  return true
+}
+
+/** Where the server says a group of messages went, when it says so for every one of them. */
+function movedTo(count: number, answer: unknown): { mailbox: string; ids: number[] } | null {
+  const moved = (answer as { moved?: unknown } | null)?.moved as { mailbox?: unknown; ids?: unknown } | null | undefined
+  if (!moved) return null
+  const { mailbox, ids } = moved
+  if (typeof mailbox !== 'string' || !mailbox || !Array.isArray(ids) || ids.length !== count) return null
+  if (!ids.every((id) => Number.isSafeInteger(id) && id > 0)) return null
+  return { mailbox, ids }
 }
 
 /** Marks messages as read or favorite, or takes the mark off. */
-export async function setFlagMany(list: Summary[], key: 'seen' | 'flagged', value: boolean) {
+export async function setFlagMany(list: Summary[], key: 'seen' | 'flagged', value: boolean, canBeUndone = true) {
   if (!list.length) return
+  forgetUndo()
   const patch = key === 'seen' ? { unread: !value } : { flagged: value }
   const ids = new Set(list.map((m) => m.id))
+  const changed = list.filter((m) => (key === 'seen' ? m.unread === value : m.flagged !== value))
   solidBatch(() => {
-    if (key === 'seen') for (const m of list) if (m.unread === value) bumpUnread(m.mailbox, value ? -1 : 1)
+    if (key === 'seen') for (const m of changed) bumpUnread(m.mailbox, value ? -1 : 1)
     setMessages((l) => l.map((m) => (ids.has(m.id) ? { ...m, ...patch } : m)))
     const s = selected()
     if (s && ids.has(s.id)) setSelected({ ...s, ...patch })
   })
   try {
     await setMany(list, { [key]: value })
+    if (canBeUndone && changed.length) {
+      // Back to what each one was: only the ones this action changed.
+      const now = changed.map((m) => ({ ...m, ...patch }))
+      last = { until: Date.now() + UNDO_MS, run: () => setFlagMany(now, key, !value, false) }
+    }
   } catch (e) {
     toast((e as Error).message, 'error')
     loadMessages()
@@ -201,15 +246,34 @@ function dropFromList(gone: Summary[]) {
 /** Moves messages to a folder, or to the folder of a role, or deletes them with the role "destroy". */
 export async function moveMany(list: Summary[], to: string | { mailbox: string }, label: string) {
   if (!list.length) return
+  forgetUndo()
   dropFromList(list)
   try {
-    await setMany(list, typeof to !== 'string' ? { moveTo: to.mailbox } : to === 'destroy' ? { destroy: true } : { moveToRole: to })
-    toast(label)
+    const done = await setMany(list, typeof to !== 'string' ? { moveTo: to.mailbox } : to === 'destroy' ? { destroy: true } : { moveToRole: to })
+    // The way back: from where each group is now, with the ids it has there, to where it came from.
+    // Without those ids for every message (a permanent delete, or a mail server that does not tell them) there is none.
+    const back = done.map((g) => ({ to: g.mailbox, from: movedTo(g.ids.length, g.answer) }))
+    if (back.every((b) => b.from)) {
+      const action = { label: 'Desfazer', run: () => void undoLast() }
+      last = { until: Date.now() + UNDO_MS, action, run: () => moveBack(back.map((b) => ({ mailbox: b.from!.mailbox, ids: b.from!.ids, moveTo: b.to }))) }
+      toast(label, 'info', action, UNDO_MS)
+    } else toast(label)
     loadMailboxes()
   } catch (e) {
     toast((e as Error).message, 'error')
     loadMessages()
   }
+}
+
+async function moveBack(calls: { mailbox: string; ids: number[]; moveTo: string }[]) {
+  try {
+    await batch(calls.map((c, i) => ['Email/set', c, `u${i}`]))
+    toast('Ação desfeita')
+  } catch (e) {
+    toast((e as Error).message, 'error')
+  }
+  // Back in their folder the messages have new ids: the list is read again.
+  await Promise.all([loadMessages(), loadMailboxes()])
 }
 
 export const moveTo = (m: Summary, role: string, label: string) => moveMany([m], role, label)

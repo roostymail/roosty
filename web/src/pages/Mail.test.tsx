@@ -7,7 +7,7 @@ import { bodyOf, boxes, summary } from '../test/data'
 import { fakeServer, settle, type FakeServer } from '../test/server'
 import MailApp from './Mail'
 import { setComposer } from './mail/Composer'
-import { clearPicked, picked, selected, setBody, setDrawer, setMailboxes, setMessages, setScreen, setSelected, setTotal, setView } from './mail/store'
+import { clearPicked, forgetUndo, picked, selected, setBody, setDrawer, setMailboxes, setMessages, setScreen, setSelected, setTotal, setView } from './mail/store'
 
 class EventSourceStub {
   addEventListener() {}
@@ -55,6 +55,7 @@ beforeEach(() => {
   setDrawer(false)
   setToasts([])
   clearPicked()
+  forgetUndo()
   window.innerWidth = 1280
 })
 
@@ -563,5 +564,88 @@ describe('Mail: picking several messages', () => {
     expect(help).toContain('xSelecionar')
     expect(help).toContain('vMover para')
     expect(help).toContain('Ctrl+ASelecionar todas')
+  })
+})
+
+describe('Mail: undo', () => {
+  const rows = (c: HTMLElement) => Array.from(c.querySelectorAll('.row')) as HTMLElement[]
+  const press = (target: EventTarget, init: KeyboardEventInit) => {
+    const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    target.dispatchEvent(ev)
+    return ev
+  }
+  /** The app, with a server that says where moved messages went. */
+  const moving = async () => {
+    const a = await app()
+    a.srv.on('Email/set', (args) => (args.moveToRole || args.destroy ? { ok: true, moved: { mailbox: 'Archive', ids: args.ids.map((i: number) => i + 100) } } : { ok: true }))
+    return a
+  }
+
+  it.each([
+    ['Ctrl+Z', { key: 'z', ctrlKey: true }],
+    ['⌘+Z', { key: 'z', metaKey: true }],
+    ['with Caps Lock on', { key: 'Z', ctrlKey: true }],
+  ])('%s takes the last action back', async (_name, keys) => {
+    const { srv, container } = await moving()
+    fireEvent.click(rows(container)[0])
+    await settle()
+    fireEvent.keyDown(document.body, { key: 'e' })
+    await settle()
+    expect(said()).toEqual([['Mensagem arquivada', 'info']])
+    const ev = press(document.body, keys)
+    await settle()
+    expect(ev.defaultPrevented).toBe(true)
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [3], moveToRole: 'archive' }, { mailbox: 'Archive', ids: [103], moveTo: 'INBOX' }])
+    expect(said()).toEqual([['Ação desfeita', 'info']])
+  })
+
+  it('is left to the browser when there is nothing to undo', async () => {
+    const { srv } = await moving()
+    const ev = press(document.body, { key: 'z', ctrlKey: true })
+    await settle()
+    expect(ev.defaultPrevented).toBe(false)
+    expect(srv.argsOf('Email/set')).toEqual([])
+  })
+
+  it('is left to the field while typing, and Ctrl+Shift+Z is not undo', async () => {
+    const { srv, container } = await moving()
+    fireEvent.click(rows(container)[0])
+    await settle()
+    fireEvent.keyDown(document.body, { key: 'e' })
+    await settle()
+    const typing = press(document.getElementById('search')!, { key: 'z', ctrlKey: true })
+    const redo = press(document.body, { key: 'z', ctrlKey: true, shiftKey: true })
+    await settle()
+    expect([typing.defaultPrevented, redo.defaultPrevented]).toEqual([false, false])
+    expect(srv.argsOf('Email/set')).toHaveLength(1)
+  })
+
+  it('waits while a question is on screen', async () => {
+    const { srv, container } = await moving()
+    fireEvent.click(rows(container)[0])
+    await settle()
+    fireEvent.keyDown(document.body, { key: 'e' })
+    await settle()
+    fireEvent.click(screen.getByLabelText('Nova pasta'))
+    press(document.body, { key: 'z', ctrlKey: true })
+    await settle()
+    expect(srv.argsOf('Email/set')).toHaveLength(1)
+  })
+
+  it('takes back a mark too, which has no notice', async () => {
+    const { srv, container } = await moving()
+    fireEvent.click(rows(container)[0])
+    await settle()
+    fireEvent.keyDown(document.body, { key: 's' })
+    await settle()
+    press(document.body, { key: 'z', metaKey: true })
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [3], flagged: true }, { mailbox: 'INBOX', ids: [3], flagged: false }])
+  })
+
+  it('the help lists it', async () => {
+    await app()
+    fireEvent.keyDown(document.body, { key: '?' })
+    expect(screen.getByRole('dialog', { name: 'Atalhos de teclado' }).textContent).toContain('Ctrl+ZDesfazer')
   })
 })

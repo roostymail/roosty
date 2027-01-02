@@ -13,8 +13,8 @@ import Reader from './mail/Reader'
 import Composer, { composer, openComposer } from './mail/Composer'
 import Settings from './mail/Settings'
 import {
-  clearPicked, closeMessage, drawer, loadMailboxes, loadMessages, loading, mailboxes, messages, openMessage, openView, pickAll, picked,
-  pickedMessages, pickOnly, pickRange, ROLE_ICON, ROLE_LABEL, roleBox, screen, selected, setDrawer, setFlag, setFlagMany, setScreen, togglePick, total, view,
+  canUndo, clearPicked, closeMessage, drawer, loadMailboxes, loadMessages, loading, mailboxes, messages, openMessage, openView, pickAll, picked,
+  pickedMessages, pickOnly, pickRange, ROLE_ICON, ROLE_LABEL, roleBox, screen, selected, setDrawer, setFlag, setFlagMany, setScreen, togglePick, total, undoLast, view,
 } from './mail/store'
 
 function TopBar() {
@@ -275,7 +275,7 @@ function MessageList() {
 
 const SHORTCUTS: [string, string][] = [
   ['j / k', 'Próxima / anterior'], ['Enter', 'Abrir'], ['u', 'Voltar para a lista'], ['c', 'Escrever'], ['r', 'Responder'],
-  ['a', 'Responder a todos'], ['f', 'Encaminhar'], ['e', 'Arquivar'], ['#', 'Excluir'], ['!', 'Spam'], ['s', 'Favorito'], ['v', 'Mover para'], ['x', 'Selecionar'], ['Ctrl+A', 'Selecionar todas'], ['Shift+I', 'Marcar como lida'], ['Shift+U', 'Marcar como não lida'], ['Shift+F10', 'Ações da mensagem'], ['/', 'Buscar'], ['?', 'Atalhos'],
+  ['a', 'Responder a todos'], ['f', 'Encaminhar'], ['e', 'Arquivar'], ['#', 'Excluir'], ['!', 'Spam'], ['s', 'Favorito'], ['v', 'Mover para'], ['x', 'Selecionar'], ['Ctrl+A', 'Selecionar todas'], ['Ctrl+Z', 'Desfazer'], ['Shift+I', 'Marcar como lida'], ['Shift+U', 'Marcar como não lida'], ['Shift+F10', 'Ações da mensagem'], ['/', 'Buscar'], ['?', 'Atalhos'],
 ]
 
 export default function MailApp() {
@@ -320,6 +320,9 @@ export default function MailApp() {
       if (e.key.toLowerCase() === 'a' && screen() === 'mail' && messages().length) {
         e.preventDefault() // all the messages, not all the text of the page
         pickAll()
+      } else if (e.key.toLowerCase() === 'z' && !e.shiftKey && canUndo()) {
+        e.preventDefault()
+        undoLast()
       }
       return
     }
