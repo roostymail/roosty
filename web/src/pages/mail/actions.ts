@@ -2,24 +2,35 @@ import { askConfirm } from '../../components/Dialog'
 import type { MenuEntry, MenuItem } from '../../components/Menu'
 import type { Summary } from '../../lib/api'
 import { openComposer } from './Composer'
-import { body, mailboxes, moveTo, openMessage, selected, setFlag } from './store'
+import { body, mailboxes, moveMany, openMessage, selected, setFlagMany } from './store'
 
-// What can be done with a message, and the menu that offers it. The rules
-// by folder are in section 6 of the backlog: each folder shows only what
-// makes sense there.
+// What can be done with messages, one or several, and the menu that offers
+// it. The rules by folder are in section 6 of the backlog: each folder shows
+// only what makes sense there.
 
 const roleOf = (m: Summary) => mailboxes().find((b) => b.id === m.mailbox)?.role
 
-/** Deletes a message: to the Trash, or for good when it is already there, after asking. */
-export async function deleteMessage(m: Summary) {
-  if (roleOf(m) !== 'trash') return moveTo(m, 'destroy', 'Movida para a Lixeira')
+/** "Mensagem arquivada" for one, "3 mensagens arquivadas" for more. */
+const said = (n: number, one: string, many: string) => (n === 1 ? one : `${n} mensagens ${many}`)
+
+export const archive = (list: Summary[]) => moveMany(list, 'archive', said(list.length, 'Mensagem arquivada', 'arquivadas'))
+export const markJunk = (list: Summary[]) => moveMany(list, 'junk', said(list.length, 'Movida para Spam', 'movidas para Spam'))
+export const toInbox = (list: Summary[]) => moveMany(list, 'inbox', said(list.length, 'Movida para a Entrada', 'movidas para a Entrada'))
+
+/** Deletes messages: to the Trash, or for good when they are already there, after asking. */
+export async function deleteMessages(list: Summary[]) {
+  if (!list.length) return
+  const n = list.length
+  if (roleOf(list[0]) !== 'trash') return moveMany(list, 'destroy', said(n, 'Movida para a Lixeira', 'movidas para a Lixeira'))
+  const what = n === 1 ? `“${list[0].subject || '(sem assunto)'}” será apagada` : `${n} mensagens serão apagadas`
   const yes = await askConfirm({
     title: 'Excluir definitivamente?',
-    message: `“${m.subject || '(sem assunto)'}” será apagada para sempre. Não dá para desfazer.`,
+    message: `${what} para sempre. Não dá para desfazer.`,
     confirm: 'Excluir', danger: true,
   })
-  if (yes) await moveTo(m, 'destroy', 'Mensagem excluída para sempre')
+  if (yes) await moveMany(list, 'destroy', said(n, 'Mensagem excluída para sempre', 'excluídas para sempre'))
 }
+export const deleteMessage = (m: Summary) => deleteMessages([m])
 
 /** Opens the message if it is not the one on screen, then the composer about it. */
 async function compose(m: Summary, mode: 'reply' | 'replyAll' | 'forward') {
@@ -28,40 +39,58 @@ async function compose(m: Summary, mode: 'reply' | 'replyAll' | 'forward') {
   if (open()) openComposer(mode) // not when it failed to open: there would be nothing to quote
 }
 
-/** The context menu of one message. */
-export function messageMenu(m: Summary): MenuEntry[] {
+/** Shown at the top of the menu when it is about more than one message. */
+export const menuTitle = (list: Summary[]) => (list.length > 1 ? `${list.length} mensagens` : undefined)
+
+function groups(list: Summary[]): MenuItem[][] {
+  const m = list[0]
+  const many = list.length > 1
   const role = roleOf(m)
-  const groups: MenuItem[][] = [
-    [{ id: 'open', label: 'Abrir', icon: 'mailOpen', shortcut: 'Enter', run: () => openMessage(m) }],
-    role === 'drafts' ? [] : [
-      { id: 'reply', label: 'Responder', icon: 'reply', shortcut: 'r', run: () => compose(m, 'reply') },
-      { id: 'reply-all', label: 'Responder a todos', icon: 'replyAll', shortcut: 'a', run: () => compose(m, 'replyAll') },
-      { id: 'forward', label: 'Encaminhar', icon: 'forward', shortcut: 'f', run: () => compose(m, 'forward') },
-    ],
-    [
-      m.unread
-        ? { id: 'read', label: 'Marcar como lida', icon: 'mailOpen', run: () => setFlag(m, 'seen', true) }
-        : { id: 'unread', label: 'Marcar como não lida', icon: 'mail', run: () => setFlag(m, 'seen', false) },
-      m.flagged
-        ? { id: 'unflag', label: 'Remover dos favoritos', icon: 'star', shortcut: 's', run: () => setFlag(m, 'flagged', false) }
-        : { id: 'flag', label: 'Adicionar aos favoritos', icon: 'star', shortcut: 's', run: () => setFlag(m, 'flagged', true) },
-    ],
-    [],
-  ]
-  const organize = groups[3]
-  const toInbox = () => moveTo(m, 'inbox', 'Movida para a Entrada')
+  const s = many ? 's' : ''
+  const single = (it: MenuItem): MenuItem => (many ? { ...it, run: undefined, disabled: true, hint: 'Só com uma mensagem selecionada' } : it)
+  const anyUnread = list.some((x) => x.unread)
+  const allFlagged = list.every((x) => x.flagged)
+  const organize: MenuItem[] = []
   if (role === 'trash') {
-    organize.push({ id: 'restore', label: 'Restaurar', icon: 'inbox', run: toInbox })
-    organize.push({ id: 'destroy', label: 'Excluir definitivamente', icon: 'trash', danger: true, run: () => deleteMessage(m) })
+    organize.push({ id: 'restore', label: 'Restaurar', icon: 'inbox', run: () => toInbox(list) })
+    organize.push({ id: 'destroy', label: 'Excluir definitivamente', icon: 'trash', danger: true, run: () => deleteMessages(list) })
   } else {
     if (role !== 'archive' && role !== 'drafts' && role !== 'junk') {
-      organize.push({ id: 'archive', label: 'Arquivar', icon: 'archive', shortcut: 'e', run: () => moveTo(m, 'archive', 'Mensagem arquivada') })
+      organize.push({ id: 'archive', label: 'Arquivar', icon: 'archive', shortcut: 'e', run: () => archive(list) })
     }
-    if (role === 'junk') organize.push({ id: 'not-junk', label: 'Não é spam', icon: 'inbox', run: toInbox })
+    if (role === 'junk') organize.push({ id: 'not-junk', label: 'Não é spam', icon: 'inbox', run: () => toInbox(list) })
     else if (role !== 'sent' && role !== 'drafts') {
-      organize.push({ id: 'junk', label: 'Marcar como spam', icon: 'alert', shortcut: '!', run: () => moveTo(m, 'junk', 'Movida para Spam') })
+      organize.push({ id: 'junk', label: 'Marcar como spam', icon: 'alert', shortcut: '!', run: () => markJunk(list) })
     }
-    organize.push({ id: 'delete', label: 'Excluir', icon: 'trash', shortcut: '#', run: () => deleteMessage(m) })
+    organize.push({ id: 'delete', label: 'Excluir', icon: 'trash', shortcut: '#', run: () => deleteMessages(list) })
   }
-  return groups.filter((g) => g.length).flatMap((g, i) => (i ? ['separator' as const, ...g] : g))
+  return [
+    [single({ id: 'open', label: 'Abrir', icon: 'mailOpen', shortcut: 'Enter', run: () => openMessage(m) })],
+    role === 'drafts' ? [] : [
+      single({ id: 'reply', label: 'Responder', icon: 'reply', shortcut: 'r', run: () => compose(m, 'reply') }),
+      single({ id: 'reply-all', label: 'Responder a todos', icon: 'replyAll', shortcut: 'a', run: () => compose(m, 'replyAll') }),
+      single({ id: 'forward', label: 'Encaminhar', icon: 'forward', shortcut: 'f', run: () => compose(m, 'forward') }),
+    ],
+    [
+      anyUnread
+        ? { id: 'read', label: `Marcar como lida${s}`, icon: 'mailOpen', run: () => setFlagMany(list, 'seen', true) }
+        : { id: 'unread', label: `Marcar como não lida${s}`, icon: 'mail', run: () => setFlagMany(list, 'seen', false) },
+      allFlagged
+        ? { id: 'unflag', label: 'Remover dos favoritos', icon: 'star', shortcut: 's', run: () => setFlagMany(list, 'flagged', false) }
+        : { id: 'flag', label: 'Adicionar aos favoritos', icon: 'star', shortcut: 's', run: () => setFlagMany(list, 'flagged', true) },
+    ],
+    organize,
+  ]
+}
+
+/** The context menu of one message, or of several picked in the list. */
+export function messageMenu(about: Summary | Summary[]): MenuEntry[] {
+  const list = Array.isArray(about) ? about : [about]
+  if (!list.length) return []
+  return groups(list).filter((g) => g.length).flatMap((g, i) => (i ? ['separator' as const, ...g] : g))
+}
+
+/** The actions of the bar shown over the list while messages are picked: marking and organizing. */
+export function batchBar(list: Summary[]): MenuItem[] {
+  return list.length ? groups(list).slice(2).flat() : []
 }
