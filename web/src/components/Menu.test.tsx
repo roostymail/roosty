@@ -268,16 +268,47 @@ describe('context menu: submenu', () => {
     expect(document.activeElement).toBe(row)
   })
 
+  /** Moves the pointer onto an element, as a hand does: it arrives from somewhere else. */
+  let where = 0
+  const point = (el: HTMLElement) => {
+    fireEvent.mouseMove(el, { screenX: ++where, screenY: 40 })
+    fireEvent.mouseMove(el, { screenX: ++where, screenY: 40 })
+  }
+
   it('opens under the pointer and closes when the pointer goes to another action', () => {
     page()
     show()
-    fireEvent.mouseEnter(item('Mover para'))
+    point(item('Mover para'))
     expect(menus()).toHaveLength(2)
     expect(document.activeElement).toBe(item('Mover para')) // the pointer does not steal the focus into the submenu
-    fireEvent.mouseEnter(item('Projetos'))
+    point(item('Projetos'))
     expect(menus()).toHaveLength(2)
-    fireEvent.mouseEnter(item('Arquivar'))
+    point(item('Arquivar'))
     expect(menus()).toHaveLength(1)
+    expect(document.activeElement).toBe(item('Arquivar'))
+  })
+
+  // A menu opened by the keyboard can appear under a pointer that is resting
+  // on the page. The browser then reports the pointer "over" an action though
+  // nobody moved it: that must not take the place the keyboard has.
+  it('a pointer that is standing still where the menu appears does not move the focus', () => {
+    page()
+    show()
+    const first = document.activeElement
+    const resting = { screenX: 300, screenY: 350 }
+    fireEvent.mouseEnter(item('Arquivar'), resting)
+    fireEvent.mouseOver(item('Arquivar'), resting)
+    fireEvent.mouseMove(item('Arquivar'), resting)
+    expect(document.activeElement).toBe(first)
+    key('ArrowDown')
+    const second = document.activeElement
+    expect(second).not.toBe(first)
+    fireEvent.mouseMove(item('Arquivar'), resting) // reported again after the page is drawn again
+    fireEvent.mouseMove(item('Mover para'), resting)
+    expect(document.activeElement).toBe(second)
+    expect(menus()).toHaveLength(1)
+    // once the hand moves, the pointer is followed
+    fireEvent.mouseMove(item('Arquivar'), { screenX: 301, screenY: 350 })
     expect(document.activeElement).toBe(item('Arquivar'))
   })
 })

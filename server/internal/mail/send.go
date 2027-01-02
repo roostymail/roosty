@@ -17,10 +17,21 @@ import (
 	"github.com/roostymail/roosty/server/internal/settings"
 )
 
+// OutgoingAttachment is a file to send: one the user uploaded (Path) or one
+// taken from a message being forwarded (Data, when Path is empty).
 type OutgoingAttachment struct {
 	Name string
 	Type string
 	Path string
+	Data []byte
+}
+
+// open gives the bytes of the attachment to read once.
+func (a OutgoingAttachment) open() (io.ReadCloser, error) {
+	if a.Path == "" {
+		return io.NopCloser(bytes.NewReader(a.Data)), nil
+	}
+	return os.Open(a.Path)
 }
 
 type Draft struct {
@@ -115,7 +126,7 @@ func Build(d Draft) ([]byte, []string, error) {
 	}
 	_ = iw.Close()
 	for _, a := range d.Attachments {
-		f, err := os.Open(a.Path)
+		f, err := a.open()
 		if err != nil {
 			return nil, nil, fmt.Errorf("anexo %s: %w", a.Name, err)
 		}

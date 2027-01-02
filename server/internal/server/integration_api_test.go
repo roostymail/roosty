@@ -6,9 +6,13 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/url"
 	"reflect"
 	"sort"
 	"strings"
@@ -867,5 +871,133 @@ func TestIT_RawMessageIsOnlyEverADownload(t *testing.T) {
 	r2.Body.Close()
 	if strings.Contains(string(b2), token) {
 		t.Error("another account could download the message")
+	}
+}
+
+// uploadFile sends a file to be attached and returns its id.
+func uploadFile(t *testing.T, c *itCtx, cl *client, name, content string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", name)
+	_, _ = fw.Write([]byte(content))
+	_ = mw.Close()
+	req, _ := http.NewRequest("POST", c.base+"/api/upload", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Roosty", "1")
+	resp, err := cl.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	var up struct{ ID string }
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(b, &up) != nil || up.ID == "" {
+		t.Fatalf("upload: %s %s", resp.Status, b)
+	}
+	return up.ID
+}
+
+// attachmentsOf lists the attachments of a message as name → part number.
+func attachmentsOf(t *testing.T, cl *client, mailbox string, id any) map[string]any {
+	t.Helper()
+	body := apiCall(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":%q,"id":%v}`, mailbox, id))
+	out := map[string]any{}
+	for _, a := range body["message"].(map[string]any)["attachments"].([]any) {
+		out[a.(map[string]any)["name"].(string)] = a.(map[string]any)["index"]
+	}
+	return out
+}
+
+func download(t *testing.T, c *itCtx, cl *client, mailbox string, id, part any) string {
+	t.Helper()
+	resp, err := cl.http.Get(fmt.Sprintf("%s/api/attachment?m=%s&id=%v&part=%v", c.base, url.QueryEscape(mailbox), id, part))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("attachment: %s %s", resp.Status, b)
+	}
+	return string(b)
+}
+
+// A forwarded message takes along the attachments of the original that the
+// user kept, read again from the mailbox: the browser never sends them back.
+func TestIT_ForwardTakesTheOriginalAttachments(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+
+	// the original: a message with two attachments
+	one := uploadFile(t, c, cl, "contrato.txt", "contrato "+token)
+	two := uploadFile(t, c, cl, "planilha.csv", "a;b;"+token)
+	apiCall(t, cl, "Email/saveDraft", fmt.Sprintf(`{"subject":"Original %s","html":"<p>segue</p>","attachments":[%q,%q]}`, token, one, two))
+	drafts := boxByRole(t, cl, "drafts") // some servers only have the folder after the first draft
+	orig := waitFor(t, cl, drafts, "Original "+token)
+	parts := attachmentsOf(t, cl, drafts, orig["id"])
+	if len(parts) != 2 {
+		t.Fatalf("the original has attachments %v", parts)
+	}
+
+	// forwarded with one of them, plus a new file
+	extra := uploadFile(t, c, cl, "nota.txt", "nota "+token)
+	apiCall(t, cl, "Email/saveDraft", fmt.Sprintf(`{"subject":"Fwd %s","html":"<p>veja</p>","attachments":[%q],"forward":{"mailbox":%q,"id":%v,"parts":[%v]}}`,
+		token, extra, drafts, orig["id"], parts["planilha.csv"]))
+	fwd := waitFor(t, cl, drafts, "Fwd "+token)
+	got := attachmentsOf(t, cl, drafts, fwd["id"])
+	if len(got) != 2 || got["planilha.csv"] == nil || got["nota.txt"] == nil {
+		t.Fatalf("the forwarded message has attachments %v, want planilha.csv and nota.txt", got)
+	}
+	if s := download(t, c, cl, drafts, fwd["id"], got["planilha.csv"]); s != "a;b;"+token {
+		t.Errorf("forwarded attachment = %q", s)
+	}
+	if s := download(t, c, cl, drafts, fwd["id"], got["nota.txt"]); s != "nota "+token {
+		t.Errorf("new attachment = %q", s)
+	}
+
+	// what is not an attachment of that message stops the whole thing
+	for name, fw := range map[string]string{
+		"unknown part":    fmt.Sprintf(`{"mailbox":%q,"id":%v,"parts":[99]}`, drafts, orig["id"]),
+		"unknown message": fmt.Sprintf(`{"mailbox":%q,"id":4000000,"parts":[%v]}`, drafts, parts["planilha.csv"]),
+		"unknown mailbox": fmt.Sprintf(`{"mailbox":"Nenhuma %s","id":%v,"parts":[%v]}`, token, orig["id"], parts["planilha.csv"]),
+		"unknown field":   fmt.Sprintf(`{"mailbox":%q,"id":%v,"parts":[%v],"path":"/etc/passwd"}`, drafts, orig["id"], parts["planilha.csv"]),
+	} {
+		if msg := apiErr(t, cl, "Email/saveDraft", fmt.Sprintf(`{"subject":"Recusada %s","html":"<p>x</p>","forward":%s}`, token, fw)); msg == "" {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if ids, _ := queryIDs(t, cl, fmt.Sprintf(`{"mailbox":%q,"filter":{"text":"Recusada %s"}}`, drafts, token)); len(ids) != 0 {
+		t.Errorf("a refused forward was saved anyway: %v", ids)
+	}
+	// a forward that names a message but no parts takes none
+	apiCall(t, cl, "Email/saveDraft", fmt.Sprintf(`{"subject":"Sem anexos %s","html":"<p>x</p>","forward":{"mailbox":%q,"id":%v,"parts":[]}}`, token, drafts, orig["id"]))
+	none := waitFor(t, cl, drafts, "Sem anexos "+token)
+	if got := attachmentsOf(t, cl, drafts, none["id"]); len(got) != 0 {
+		t.Errorf("attachments nobody asked for: %v", got)
+	}
+}
+
+func TestIT_ForwardSendsTheOriginalAttachmentsToAnotherAccount(t *testing.T) {
+	c := setupIT(t)
+	c.needSMTP()
+	token := itToken()
+	marina := c.login(c.user1, c.pass1)
+	up := uploadFile(t, c, marina, "proposta.txt", "proposta "+token)
+	apiCall(t, marina, "Email/send", fmt.Sprintf(`{"fromName":"Marina Gonçalves","to":[%q],"subject":"Proposta %s","html":"<p>segue</p>","attachments":[%q]}`, c.user1, token, up))
+	orig := waitFor(t, marina, "INBOX", "Proposta "+token)
+	parts := attachmentsOf(t, marina, "INBOX", orig["id"])
+
+	apiCall(t, marina, "Email/send", fmt.Sprintf(`{"fromName":"Marina Gonçalves","to":[%q],"subject":"Fwd: Proposta %s","html":"<p>veja</p>","forward":{"mailbox":"INBOX","id":%v,"parts":[%v]}}`,
+		c.user2, token, orig["id"], parts["proposta.txt"]))
+	ana := c.login(c.user2, c.pass2)
+	m := waitFor(t, ana, "INBOX", "Fwd: Proposta "+token)
+	got := attachmentsOf(t, ana, "INBOX", m["id"])
+	if len(got) != 1 || got["proposta.txt"] == nil {
+		t.Fatalf("Ana got attachments %v", got)
+	}
+	if s := download(t, c, ana, "INBOX", m["id"], got["proposta.txt"]); s != "proposta "+token {
+		t.Errorf("Ana got %q", s)
 	}
 }

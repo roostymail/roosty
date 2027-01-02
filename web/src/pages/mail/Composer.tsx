@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify'
 import { createSignal, For, onMount, Show } from 'solid-js'
-import { batch, upload, Upload } from '../../lib/api'
+import { batch, upload, type Attachment, type Upload } from '../../lib/api'
 import { formatSize, fullDate, me, toast } from '../../lib/state'
 import Icon from '../../components/Icon'
 import { askText } from '../../components/Dialog'
@@ -10,6 +10,8 @@ interface Draft {
   key: number
   to: string; cc: string; bcc: string; subject: string; html: string
   inReplyTo?: string; references?: string; showCc: boolean
+  /** Attachments of the message being forwarded that go along. The server reads them from the mailbox: only their numbers are sent. */
+  forward?: { mailbox: string; id: number; parts: Attachment[] }
 }
 
 export const [composer, setComposer] = createSignal<Draft | null>(null)
@@ -37,6 +39,9 @@ export function openComposer(mode: 'new' | 'reply' | 'replyAll' | 'forward' = 'n
     const quoted = DOMPurify.sanitize(b.hasHtml ? b.html : esc(msg.text || '').replace(/\n/g, '<br>'), { FORBID_TAGS: ['style', 'img'] })
     const who = msg.from[0] ? fmt(msg.from[0]) : ''
     if (mode === 'forward') {
+      // Images shown inside the text are left out with the text's images; files come along.
+      const parts = msg.attachments.filter((a) => !a.inline)
+      if (parts.length) d.forward = { mailbox: m.mailbox, id: m.id, parts }
       d.subject = /^(fwd?|enc):/i.test(msg.subject) ? msg.subject : `Fwd: ${msg.subject}`
       d.html = `<p><br></p>${signature()}<p>---------- Mensagem encaminhada ----------<br>De: ${esc(who)}<br>Data: ${esc(fullDate(msg.date))}<br>Assunto: ${esc(msg.subject)}<br>Para: ${esc(msg.to.map(fmt).join(', '))}</p>${quoted}`
     } else {
@@ -70,6 +75,7 @@ export default function Composer() {
   const [subject, setSubject] = createSignal(d.subject)
   const [showCc, setShowCc] = createSignal(d.showCc)
   const [files, setFiles] = createSignal<(Upload & { pending?: boolean })[]>([])
+  const [kept, setKept] = createSignal<Attachment[]>(d.forward?.parts ?? [])
   const [sending, setSending] = createSignal(false)
   const [saving, setSaving] = createSignal(false)
   const busy = () => sending() || saving()
@@ -134,6 +140,7 @@ export default function Composer() {
     to: split(to()), cc: split(cc()), bcc: split(bcc()), subject: subject(),
     html: editor.innerHTML, inReplyTo: d.inReplyTo || '', references: d.references || '',
     attachments: files().filter((f) => !f.pending).map((f) => f.id),
+    ...(d.forward && kept().length ? { forward: { mailbox: d.forward.mailbox, id: d.forward.id, parts: kept().map((a) => a.index) } } : {}),
   })
 
   // One request at a time: the shortcut and the close button work while the
@@ -232,8 +239,17 @@ export default function Composer() {
           }}
           onDrop={(e) => { if (e.dataTransfer?.files.length) { e.preventDefault(); addFiles(e.dataTransfer.files) } }}
         />
-        <Show when={files().length}>
+        <Show when={files().length + kept().length}>
           <div class="composer-files">
+            <For each={kept()}>
+              {(a) => (
+                <span class="att" title="Anexo da mensagem original">
+                  <Icon name="file" size={15} /><span class="att-name">{a.name}</span>
+                  <span class="muted small">{formatSize(a.size)}</span>
+                  <button class="icon-btn sm" aria-label={`Remover ${a.name}`} onClick={() => setKept((l) => l.filter((x) => x.index !== a.index))}><Icon name="x" size={13} /></button>
+                </span>
+              )}
+            </For>
             <For each={files()}>
               {(f) => (
                 <span class="att" classList={{ pending: f.pending }}>

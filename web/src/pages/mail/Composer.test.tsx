@@ -418,3 +418,114 @@ describe('Composer: links', () => {
     expect(exec).not.toHaveBeenCalled()
   })
 })
+
+describe('Composer: forwarding with the attachments of the original', () => {
+  const PDF = { index: 2, name: 'proposta.pdf', type: 'application/pdf', size: 2048, inline: false }
+  const CSV = { index: 3, name: 'planilha.csv', type: 'text/csv', size: 512, inline: false }
+  const LOGO = { index: 4, name: 'logo.png', type: 'image/png', size: 900, inline: true }
+  const forwarding = (...attachments: typeof PDF[]) => {
+    reading({ attachments })
+    openComposer('forward')
+    return render(() => <Composer />)
+  }
+  const chips = (c: HTMLElement) => [...c.querySelectorAll('.composer-files .att')].map((e) => e.textContent)
+
+  it('a forward takes the attachments of the message, but not the images of its text', () => {
+    reading({ attachments: [PDF, LOGO, CSV] })
+    openComposer('forward')
+    expect(composer()!.forward).toEqual({ mailbox: 'INBOX', id: 7, parts: [PDF, CSV] })
+  })
+
+  it('names the folder the message is in, which is not always the one on the screen', () => {
+    const m = summary(7, { mailbox: 'Projetos' })
+    setView({ mailbox: 'INBOX', title: 'Favoritos', flagged: true })
+    setSelected(m)
+    setBody(bodyOf(m, {}, { attachments: [PDF] }))
+    openComposer('forward')
+    expect(composer()!.forward).toEqual({ mailbox: 'Projetos', id: 7, parts: [PDF] })
+  })
+
+  it.each(['reply', 'replyAll', 'new'] as const)('a %s takes none', (mode) => {
+    reading({ attachments: [PDF] })
+    openComposer(mode)
+    expect(composer()!.forward).toBeUndefined()
+  })
+
+  it('a forward of a message without attachments takes none', async () => {
+    const srv = mailServer()
+    const { container } = forwarding()
+    expect(composer()!.forward).toBeUndefined()
+    expect(container.querySelector('.composer-files')).toBeNull()
+    type(container, '#compose-to', ANA.email)
+    fireEvent.click(screen.getByText('Enviar'))
+    await settle()
+    expect('forward' in srv.argsOf('Email/send')[0]).toBe(false)
+  })
+
+  it('shows them with the files to send and says which message they come from when sending', async () => {
+    const srv = mailServer()
+    const { container } = forwarding(PDF, CSV)
+    expect(chips(container)).toEqual(['proposta.pdf2 KB', 'planilha.csv512 B'])
+    type(container, '#compose-to', ANA.email)
+    fireEvent.click(screen.getByText('Enviar'))
+    await settle()
+    const sent = srv.argsOf('Email/send')[0]
+    expect(sent.forward).toEqual({ mailbox: 'INBOX', id: 7, parts: [2, 3] })
+    expect(sent.attachments).toEqual([])
+    expect(srv.requests).toEqual([]) // nothing is downloaded or uploaded again
+  })
+
+  it('one taken off the list stays behind', async () => {
+    const srv = mailServer()
+    const { container } = forwarding(PDF, CSV)
+    fireEvent.click(screen.getByLabelText('Remover proposta.pdf'))
+    expect(chips(container)).toEqual(['planilha.csv512 B'])
+    type(container, '#compose-to', ANA.email)
+    fireEvent.click(screen.getByText('Enviar'))
+    await settle()
+    expect(srv.argsOf('Email/send')[0].forward).toEqual({ mailbox: 'INBOX', id: 7, parts: [3] })
+  })
+
+  it('with all of them taken off, the message goes as one without a forward', async () => {
+    const srv = mailServer()
+    const { container } = forwarding(PDF)
+    fireEvent.click(screen.getByLabelText('Remover proposta.pdf'))
+    expect(container.querySelector('.composer-files')).toBeNull()
+    type(container, '#compose-to', ANA.email)
+    fireEvent.click(screen.getByText('Enviar'))
+    await settle()
+    expect('forward' in srv.argsOf('Email/send')[0]).toBe(false)
+  })
+
+  it('new files go along with the ones of the original', async () => {
+    const srv = mailServer()
+    const { container } = forwarding(PDF)
+    fireEvent.change(container.querySelector('input[type=file]')!, { target: { files: [new File(['x'], 'relatorio.pdf', { type: 'application/pdf' })] } })
+    await settle()
+    expect(chips(container)).toHaveLength(2)
+    type(container, '#compose-to', ANA.email)
+    fireEvent.click(screen.getByText('Enviar'))
+    await settle()
+    const sent = srv.argsOf('Email/send')[0]
+    expect([sent.attachments, sent.forward.parts]).toEqual([['up1'], [2]])
+  })
+
+  it('a draft of the forward keeps them too', async () => {
+    const srv = mailServer()
+    forwarding(PDF, CSV)
+    fireEvent.click(screen.getByLabelText('Fechar e salvar rascunho'))
+    await settle()
+    expect(srv.argsOf('Email/saveDraft')[0].forward).toEqual({ mailbox: 'INBOX', id: 7, parts: [2, 3] })
+  })
+
+  it('keeps pointing at the original after the user opens another message', async () => {
+    const srv = mailServer()
+    const { container } = forwarding(PDF)
+    setSelected(summary(9))
+    setBody(bodyOf(summary(9)))
+    type(container, '#compose-to', ANA.email)
+    fireEvent.click(screen.getByText('Enviar'))
+    await settle()
+    expect(srv.argsOf('Email/send')[0].forward).toEqual({ mailbox: 'INBOX', id: 7, parts: [2] })
+  })
+})

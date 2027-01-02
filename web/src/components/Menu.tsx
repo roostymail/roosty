@@ -87,6 +87,15 @@ function Root(props: { m: OpenMenu }) {
   const [subPos, setSubPos] = createSignal({ left: 0, top: 0 })
   let rootEl!: HTMLDivElement
   let subEl: HTMLDivElement | undefined
+  // Where the pointer was last seen. A menu can appear under a pointer that is
+  // resting on the page, and the browser then reports it over an action though
+  // nobody moved it. Only a pointer that changes place is followed.
+  let pointer: { x: number; y: number } | undefined
+  const pointerMoved = (e: MouseEvent) => {
+    const moved = !!pointer && (pointer.x !== e.screenX || pointer.y !== e.screenY)
+    pointer = { x: e.screenX, y: e.screenY }
+    return moved
+  }
 
   const itemsOf = (list: HTMLElement) => Array.from(list.children).filter((c): c is HTMLElement => c.getAttribute('role') === 'menuitem')
   const elementOf = (it: MenuItem) => itemsOf(rootEl).find((el) => el.dataset.id === it.id)
@@ -184,6 +193,7 @@ function Root(props: { m: OpenMenu }) {
         if (it === 'separator') return <div class="ctx-sep" role="separator" />
         const hintId = createUniqueId()
         const over = (e: MouseEvent) => {
+          if (!pointerMoved(e)) return
           ;(e.currentTarget as HTMLElement).focus()
           if (!p.root) return
           if (it.items && !it.disabled) openSub(it, false)
@@ -196,7 +206,7 @@ function Root(props: { m: OpenMenu }) {
               aria-disabled={it.disabled ? 'true' : undefined} aria-keyshortcuts={it.shortcut}
               aria-haspopup={it.items ? 'menu' : undefined} aria-expanded={it.items ? (sub() === it ? 'true' : 'false') : undefined}
               title={it.disabled ? it.hint : undefined} aria-describedby={it.disabled && it.hint ? hintId : undefined}
-              onClick={() => choose(it)} onMouseEnter={over}
+              onClick={() => choose(it)} onMouseMove={over}
             >
               <Show when={it.icon} fallback={<span class="ctx-icon" />}><Icon name={it.icon!} size={16} class="ctx-icon" /></Show>
               <span class="ctx-label">{it.label}</span>

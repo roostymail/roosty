@@ -139,6 +139,36 @@ await step('pasta Enviados', async () => {
   if (n < 1) throw new Error('Enviados vazio')
   await shot('18-enviados')
 })
+await step('encaminhar com o anexo da mensagem original', async () => {
+  await clickText('.nav-item', 'Entrada'); await wait(1200)
+  await clickText('.row', 'Ana Ribeiro')
+  await page.waitForFunction(() => [...document.querySelectorAll('.reader .att-name')].some((e) => e.textContent.includes('proposta-roosty.pdf')), { timeout: 8000 })
+  await clickText('.reader-actions button', 'Encaminhar')
+  await page.waitForSelector('.composer-editor')
+  const kept = await page.$$eval('.composer-files .att-name', (l) => l.map((e) => e.textContent))
+  if (kept.length !== 1 || kept[0] !== 'proposta-roosty.pdf') throw new Error('o anexo da original não está no encaminhamento: ' + JSON.stringify(kept))
+  await page.type('#compose-to', 'ana@roosty.test')
+  await page.click('.composer-editor', { offset: { x: 12, y: 12 } }) // a primeira linha, acima da mensagem citada
+  await page.keyboard.type('Ana, segue de volta a proposta.')
+  await wait(300); await shot('18a-encaminhar')
+  await clickText('.composer-foot button', 'Enviar')
+  await page.waitForFunction(() => !document.querySelector('.composer'), { timeout: 10000 })
+  // a cópia em Enviados tem o arquivo, com os mesmos bytes da original
+  const original = await page.evaluate(async () => {
+    const a = [...document.querySelectorAll('.reader a.att, .reader .att a, .reader a[href*="/api/attachment"]')].find((e) => e.getAttribute('href')?.includes('/api/attachment'))
+    return a ? (await (await fetch(a.getAttribute('href'))).arrayBuffer()).byteLength : -1
+  })
+  await clickText('.nav-item', 'Enviados'); await wait(1200)
+  await clickText('.row', 'Fwd: Re: proposta do redesign')
+  await page.waitForFunction(() => [...document.querySelectorAll('.reader .att-name')].some((e) => e.textContent.includes('proposta-roosty.pdf')), { timeout: 8000 })
+  const sent = await page.evaluate(async () => {
+    const a = [...document.querySelectorAll('.reader a[href*="/api/attachment"]')][0]
+    return a ? (await (await fetch(a.getAttribute('href'))).arrayBuffer()).byteLength : -1
+  })
+  if (original <= 0 || sent !== original) throw new Error(`o anexo encaminhado tem ${sent} bytes e o original ${original}`)
+  await shot('18a2-encaminhada')
+  await page.click('.reader-bar [aria-label="Fechar"]'); await wait(300)
+})
 await step('nova pasta pelo diálogo', async () => {
   await page.click('.sidebar [aria-label="Nova pasta"]')
   await page.waitForSelector('.modal.dialog input')

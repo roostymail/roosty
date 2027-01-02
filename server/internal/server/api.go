@@ -280,6 +280,13 @@ func (s *Server) dispatch(r *http.Request, u *userCtx, sess *mail.Session, name 
 			References  string   `json:"references"`
 			Attachments []string `json:"attachments"`
 			ReplaceID   uint32   `json:"replaceDraft"`
+			// Forward names attachments of a message in the mailbox to send
+			// along. The server reads them again: the browser only says which.
+			Forward *struct {
+				Mailbox string `json:"mailbox"`
+				ID      uint32 `json:"id"`
+				Parts   []int  `json:"parts"`
+			} `json:"forward"`
 		}
 		if err := decode(args, &a); err != nil {
 			return nil, err
@@ -292,6 +299,17 @@ func (s *Server) dispatch(r *http.Request, u *userCtx, sess *mail.Session, name 
 				return nil, err
 			}
 			d.Attachments = append(d.Attachments, att)
+		}
+		if a.Forward != nil && len(a.Forward.Parts) > 0 {
+			orig, err := sess.Message(a.Forward.Mailbox, a.Forward.ID, false)
+			if err != nil {
+				return nil, err
+			}
+			atts, err := orig.Forwardable(a.Forward.Parts)
+			if err != nil {
+				return nil, err
+			}
+			d.Attachments = append(d.Attachments, atts...)
 		}
 		if name == "Email/saveDraft" {
 			if len(d.To)+len(d.Cc)+len(d.Bcc) == 0 {
