@@ -265,6 +265,46 @@ describe('Mail: shortcut help', () => {
   })
 })
 
+describe('Mail: the sidebar keeps its place', () => {
+  const item = (c: HTMLElement, name: string) => Array.from(c.querySelectorAll<HTMLElement>('.sidebar .nav-item')).find((b) => b.querySelector('.grow')!.textContent === name)!
+
+  it('a folder is the same button when the server sends the folders again, with the new count and the focus', async () => {
+    const { container } = await app()
+    const names = ['Entrada', 'Favoritos', 'Rascunhos', 'Arquivo', 'Projetos']
+    const before = names.map((n) => item(container, n))
+    expect(before.every(Boolean)).toBe(true)
+    before[0].focus()
+    setMailboxes(boxes().map((b) => (b.id === 'INBOX' ? { ...b, unread: 7 } : b.id === 'Projetos' ? { ...b, unread: 3 } : b)))
+    expect(names.map((n) => item(container, n))).toEqual(before)
+    expect(document.activeElement).toBe(before[0])
+    expect(before[0].querySelector('.count')!.textContent).toBe('7')
+    expect(before[4].querySelector('.count')!.textContent).toBe('3')
+  })
+
+  it('a new folder gets its button and the others stay', async () => {
+    const { container } = await app()
+    const inbox = item(container, 'Entrada')
+    const projetos = item(container, 'Projetos')
+    setMailboxes([...boxes(), { id: 'Clientes', name: 'Clientes', total: 0, unread: 0 }])
+    expect(item(container, 'Clientes')).toBeTruthy()
+    expect([item(container, 'Entrada'), item(container, 'Projetos')]).toEqual([inbox, projetos])
+    setMailboxes(boxes().filter((b) => b.id !== 'Projetos'))
+    expect(item(container, 'Projetos')).toBeUndefined()
+    expect(item(container, 'Clientes')).toBeUndefined()
+    expect(item(container, 'Entrada')).toBe(inbox)
+  })
+
+  it('a folder still opens after the folders were sent again', async () => {
+    const { container } = await app()
+    const projetos = item(container, 'Projetos')
+    setMailboxes(boxes())
+    fireEvent.click(projetos)
+    await settle()
+    expect(container.querySelector('.list-head h2')!.textContent).toBe('Projetos')
+    expect(projetos.classList.contains('active')).toBe(true)
+  })
+})
+
 describe('Mail: deleting', () => {
   it('the # shortcut sends the open message to the Trash', async () => {
     const { srv, container } = await app()
