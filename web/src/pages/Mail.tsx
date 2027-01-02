@@ -99,9 +99,16 @@ function Folder(props: { id: string }) {
   const m = createMemo<Mailbox>((last) => find() ?? last, find()!)
   const name = () => (m().role && ROLE_LABEL[m().role!]) || m().name
   const count = () => (m().role === 'drafts' ? m().total : m().unread)
+  const menu = (at: { x: number; y: number } | HTMLElement) => openMenu({ at, label: 'Ações da pasta', title: name(), entries: folderMenu(m()) })
   return (
     <>
-      <button class="nav-item" classList={{ active: isActive(props.id), sub: !m().role && !!m().parent }} onClick={() => openView({ mailbox: props.id, title: name() })}>
+      <button class="nav-item" classList={{ active: isActive(props.id), sub: !m().role && !!m().parent }} onClick={() => openView({ mailbox: props.id, title: name() })}
+        onContextMenu={(e) => { e.preventDefault(); menu({ x: e.clientX, y: e.clientY }) }}
+        onKeyDown={(e) => {
+          if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return
+          e.preventDefault()
+          menu(e.currentTarget)
+        }}>
         <Icon name={(m().role && ROLE_ICON[m().role!]) || 'folder'} /><span class="grow">{name()}</span>
         <Show when={count()}><span class="count">{count()}</span></Show>
       </button>

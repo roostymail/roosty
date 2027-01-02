@@ -7,7 +7,7 @@ import { allBoxes, bodyOf, boxes, summary } from '../test/data'
 import { fakeServer, settle, type FakeServer } from '../test/server'
 import MailApp from './Mail'
 import { setComposer } from './mail/Composer'
-import { clearPicked, forgetUndo, picked, selected, setBody, setDrawer, setMailboxes, setMessages, setScreen, setSelected, setTotal, setView } from './mail/store'
+import { clearPicked, forgetUndo, picked, selected, setBody, setDrawer, setMailboxes, setMessages, setScreen, setSelected, setTotal, setView, view } from './mail/store'
 
 class EventSourceStub {
   addEventListener() {}
@@ -720,5 +720,88 @@ describe('Mail: actions of the folder', () => {
     await open(container, 'Entrada')
     fireEvent.keyDown(document.body, { key: 'a', ctrlKey: true })
     expect(more()).toBeNull()
+  })
+})
+
+describe('Mail: context menu of a folder', () => {
+  const item = (c: HTMLElement, name: string) =>
+    Array.from(c.querySelectorAll('.sidebar .nav-item')).find((b) => b.querySelector('.grow')?.textContent === name) as HTMLElement
+  const items = () => screen.getAllByRole('menuitem').map((b) => b.querySelector('.ctx-label')!.textContent)
+  const menu = () => screen.queryByRole('menu')
+
+  it('the right button on a folder opens its actions at the pointer, without opening the folder', async () => {
+    const { container } = await app()
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 90, clientY: 400 })
+    item(container, 'Projetos').dispatchEvent(ev)
+    expect(ev.defaultPrevented).toBe(true)
+    expect(menu()!.getAttribute('aria-label')).toBe('Ações da pasta')
+    expect(menu()!.textContent).toContain('Projetos')
+    expect([menu()!.style.left, menu()!.style.top]).toEqual(['90px', '400px'])
+    expect(items()).toEqual(['Marcar todas como lidas', 'Nova subpasta…', 'Renomear…', 'Excluir pasta…'])
+    expect(view().mailbox).toBe('INBOX')
+  })
+
+  it('a system folder offers only what fits it, under the name the app gives it', async () => {
+    const { container } = await app()
+    fireEvent.contextMenu(item(container, 'Entrada'))
+    expect(menu()!.textContent).toContain('Entrada')
+    expect(items()).toEqual(['Marcar todas como lidas'])
+  })
+
+  it.each([
+    ['Shift+F10', { key: 'F10', shiftKey: true }],
+    ['the menu key', { key: 'ContextMenu' }],
+  ])('%s on a folder opens the same menu, and the focus comes back to the folder', async (_name, keys) => {
+    const { container } = await app()
+    const folder = item(container, 'Projetos')
+    folder.focus()
+    const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...keys })
+    folder.dispatchEvent(ev)
+    expect(ev.defaultPrevented).toBe(true)
+    expect(items()).toContain('Renomear…')
+    fireEvent.keyDown(menu()!, { key: 'Escape' })
+    expect(menu()).toBeNull()
+    expect(document.activeElement).toBe(folder)
+  })
+
+  it('the favorites are not a folder: the right button there opens no menu of ours', async () => {
+    const { container } = await app()
+    const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    item(container, 'Favoritos').dispatchEvent(ev)
+    expect(menu()).toBeNull()
+    expect(ev.defaultPrevented).toBe(false)
+  })
+
+  it('renaming from the menu shows the new name in the sidebar', async () => {
+    const { srv, container } = await app()
+    let list = boxes()
+    srv.on('Mailbox/get', () => ({ list }))
+    srv.on('Mailbox/rename', (a) => { list = list.map((b) => (b.id === a.mailbox ? { ...b, id: a.name, name: a.name } : b)); return { ok: true, id: a.name } })
+    fireEvent.contextMenu(item(container, 'Projetos'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Renomear…' }))
+    const name = (await screen.findByLabelText('Nome da pasta')) as HTMLInputElement
+    expect(name.value).toBe('Projetos')
+    fireEvent.input(name, { target: { value: 'Obras' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Renomear' }))
+    await settle()
+    expect(srv.argsOf('Mailbox/rename')).toEqual([{ mailbox: 'Projetos', name: 'Obras' }])
+    expect(folders(container)).toEqual(['Obras'])
+  })
+
+  it('deleting the open folder from the menu goes back to the inbox', async () => {
+    const { srv, container } = await app()
+    let list = boxes()
+    srv.on('Mailbox/get', () => ({ list }))
+    srv.on('Mailbox/delete', (a) => { list = list.filter((b) => b.id !== a.mailbox); return { ok: true } })
+    fireEvent.click(item(container, 'Projetos'))
+    await settle()
+    fireEvent.contextMenu(item(container, 'Projetos'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Excluir pasta…' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Excluir a pasta “Projetos”?' })).getByRole('button', { name: 'Excluir' }))
+    await settle()
+    expect(srv.argsOf('Mailbox/delete')).toEqual([{ mailbox: 'Projetos' }])
+    expect(folders(container)).toEqual([])
+    expect(container.querySelector('.list-head h2')!.textContent).toBe('Entrada')
+    expect(item(container, 'Entrada').classList.contains('active')).toBe(true)
   })
 })

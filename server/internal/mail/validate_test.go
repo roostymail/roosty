@@ -2,6 +2,7 @@ package mail
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -62,18 +63,23 @@ func TestSession_RefusesBadMailboxBeforeTouchingTheServer(t *testing.T) {
 	s := &Session{}
 	evil := "INBOX\r\nA1 DELETE INBOX"
 	calls := map[string]func() error{
-		"Query":         func() error { _, _, err := s.Query(evil, Filter{}, 0, 10); return err },
-		"Get":           func() error { _, err := s.Get(evil, []uint32{1}); return err },
-		"Raw":           func() error { _, _, err := s.Raw(evil, 1); return err },
-		"Message":       func() error { _, err := s.Message(evil, 1, false); return err },
-		"SetFlag":       func() error { return s.SetFlag(evil, []uint32{1}, "\\Seen", true) },
-		"Move source":   func() error { _, err := s.Move(evil, []uint32{1}, "Arquivo"); return err },
-		"Move target":   func() error { _, err := s.Move("INBOX", []uint32{1}, evil); return err },
-		"Destroy":       func() error { _, _, err := s.Destroy(evil, []uint32{1}); return err },
-		"MarkAllSeen":   func() error { return s.MarkAllSeen(evil) },
-		"Empty":         func() error { return s.Empty(evil) },
-		"Append":        func() error { return s.Append(evil, []byte("x"), nil) },
-		"CreateMailbox": func() error { return s.CreateMailbox(evil) },
+		"Query":          func() error { _, _, err := s.Query(evil, Filter{}, 0, 10); return err },
+		"Get":            func() error { _, err := s.Get(evil, []uint32{1}); return err },
+		"Raw":            func() error { _, _, err := s.Raw(evil, 1); return err },
+		"Message":        func() error { _, err := s.Message(evil, 1, false); return err },
+		"SetFlag":        func() error { return s.SetFlag(evil, []uint32{1}, "\\Seen", true) },
+		"Move source":    func() error { _, err := s.Move(evil, []uint32{1}, "Arquivo"); return err },
+		"Move target":    func() error { _, err := s.Move("INBOX", []uint32{1}, evil); return err },
+		"Destroy":        func() error { _, _, err := s.Destroy(evil, []uint32{1}); return err },
+		"MarkAllSeen":    func() error { return s.MarkAllSeen(evil) },
+		"Empty":          func() error { return s.Empty(evil) },
+		"Append":         func() error { return s.Append(evil, []byte("x"), nil) },
+		"CreateMailbox":  func() error { return s.CreateMailbox(evil) },
+		"CreateChild in": func() error { _, err := s.CreateChild(evil, "Notas"); return err },
+		"CreateChild":    func() error { _, err := s.CreateChild("Projetos", evil); return err },
+		"Rename":         func() error { _, err := s.RenameMailbox(evil, "Notas"); return err },
+		"Rename to":      func() error { _, err := s.RenameMailbox("Projetos", evil); return err },
+		"DeleteMailbox":  func() error { return s.DeleteMailbox(evil) },
 	}
 	for name, call := range calls {
 		func() {
@@ -158,5 +164,55 @@ func TestBuild_UnreadableAttachmentIsAnError(t *testing.T) {
 		t.Errorf("Build sent %d bytes with an attachment it could not read", len(msg))
 	} else if !strings.Contains(err.Error(), "relatorio.pdf") {
 		t.Errorf("the error does not name the attachment: %v", err)
+	}
+}
+
+func TestChildID(t *testing.T) {
+	ok := []struct {
+		parent string
+		delim  rune
+		name   string
+		want   string
+	}{
+		{"Projetos", '/', "Notas", "Projetos/Notas"},
+		{"Projetos", '.', "Notas 2026", "Projetos.Notas 2026"},
+		{"", '/', "Notas", "Notas"}, // at the top
+		{"", 0, "Notas", "Notas"},
+		{"A/B", '/', "C", "A/B/C"},
+		{"Projetos", '.', "a/b", "Projetos.a/b"}, // not this server's separator: an ordinary character
+	}
+	for _, c := range ok {
+		got, err := childID(c.parent, c.delim, c.name)
+		if err != nil || got != c.want {
+			t.Errorf("childID(%q, %q, %q) = %q, %v; want %q", c.parent, c.delim, c.name, got, err, c.want)
+		}
+	}
+	bad := []struct {
+		why    string
+		parent string
+		delim  rune
+		name   string
+	}{
+		{"the separator in the name would make two levels", "Projetos", '/', "a/b"},
+		{"the separator in a name at the top too", "", '.', "a.b"},
+		{"empty", "Projetos", '/', ""},
+		{"spaces around", "Projetos", '/', " Notas"},
+		{"wildcard", "Projetos", '/', "a*"},
+		{"line break", "Projetos", '/', "a\r\nb"},
+		{"invisible character", "Projetos", '/', "No\u200btas"},
+		{"a server without levels has no subfolders", "Projetos", 0, "Notas"},
+		{"the whole name too long", strings.Repeat("p", 400), '/', strings.Repeat("n", 150)},
+	}
+	for _, c := range bad {
+		if got, err := childID(c.parent, c.delim, c.name); err == nil {
+			t.Errorf("%s: childID(%q, %q, %q) = %q, want an error", c.why, c.parent, c.delim, c.name, got)
+		}
+	}
+}
+
+// The refusal says what the matter is, not that the name is bad.
+func TestChildID_SaysWhenTheServerHasNoLevels(t *testing.T) {
+	if _, err := childID("Projetos", 0, "Notas"); !errors.Is(err, ErrNoHierarchy) {
+		t.Errorf("childID on a server without levels: %v, want ErrNoHierarchy", err)
 	}
 }

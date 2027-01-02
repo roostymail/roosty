@@ -120,12 +120,37 @@ func (s *Server) dispatch(r *http.Request, u *userCtx, sess *mail.Session, name 
 
 	case "Mailbox/create":
 		var a struct {
-			Name string `json:"name"`
+			Name   string `json:"name"`
+			Parent string `json:"parent"`
 		}
 		if err := decode(args, &a); err != nil || strings.TrimSpace(a.Name) == "" {
 			return nil, fmt.Errorf("nome de pasta inválido")
 		}
+		if a.Parent != "" {
+			_, err := sess.CreateChild(a.Parent, a.Name)
+			return setResult{OK: true}, err
+		}
 		return map[string]bool{"ok": true}, sessCreate(sess, a.Name)
+
+	case "Mailbox/rename":
+		var a struct {
+			Mailbox string `json:"mailbox"`
+			Name    string `json:"name"`
+		}
+		if err := decode(args, &a); err != nil || a.Mailbox == "" {
+			return nil, fmt.Errorf("argumentos inválidos")
+		}
+		id, err := sess.RenameMailbox(a.Mailbox, a.Name)
+		return renamed{OK: true, ID: id}, err
+
+	case "Mailbox/delete":
+		var a struct {
+			Mailbox string `json:"mailbox"`
+		}
+		if err := decode(args, &a); err != nil || a.Mailbox == "" {
+			return nil, fmt.Errorf("argumentos inválidos")
+		}
+		return setResult{OK: true}, sess.DeleteMailbox(a.Mailbox)
 
 	case "Mailbox/markAllRead", "Mailbox/empty":
 		var a struct {
@@ -313,7 +338,7 @@ func (s *Server) dispatch(r *http.Request, u *userCtx, sess *mail.Session, name 
 var methods = map[string]string{}
 
 func init() {
-	for _, m := range []string{"Mailbox/get", "Mailbox/create", "Mailbox/markAllRead", "Mailbox/empty", "Email/query", "Email/get", "Email/body",
+	for _, m := range []string{"Mailbox/get", "Mailbox/create", "Mailbox/rename", "Mailbox/delete", "Mailbox/markAllRead", "Mailbox/empty", "Email/query", "Email/get", "Email/body",
 		"Email/set", "Email/send", "Email/saveDraft", "Sender/trust"} {
 		methods[m] = m
 	}
@@ -344,6 +369,12 @@ func (r *setResult) moved(mailbox string, ids []uint32) {
 	if mailbox != "" && len(ids) > 0 {
 		r.Moved = &movedTo{Mailbox: mailbox, IDs: ids}
 	}
+}
+
+// renamed is the answer of Mailbox/rename: the folder's new id.
+type renamed struct {
+	OK bool   `json:"ok"`
+	ID string `json:"id"`
 }
 
 func sessCreate(sess *mail.Session, name string) error { return sess.CreateMailbox(name) }

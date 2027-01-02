@@ -89,7 +89,7 @@ func TestIT_MailboxCreate(t *testing.T) {
 	}
 
 	apiErr(t, cl, "Mailbox/create", fmt.Sprintf(`{"name":%q}`, name)) // already exists
-	for _, bad := range []string{`{"name":""}`, `{"name":"   "}`, `{}`, `{"name":"x","parent":"y"}`, `{"name":7}`} {
+	for _, bad := range []string{`{"name":""}`, `{"name":"   "}`, `{}`, `{"name":"x","inside":"y"}`, `{"name":7}`, `{"name":"x","parent":7}`} {
 		if msg := apiErr(t, cl, "Mailbox/create", bad); msg != "nome de pasta inválido" {
 			t.Errorf("Mailbox/create %s: error %q", bad, msg)
 		}
@@ -648,4 +648,150 @@ func TestIT_MarkAllReadAndEmptyFolders(t *testing.T) {
 	apiErr(t, cl, "Mailbox/markAllRead", `{"mailbox":""}`)
 	apiErr(t, cl, "Mailbox/markAllRead", `{"mailbox":"INBOX","ids":[1]}`)
 	apiErr(t, cl, "Mailbox/markAllRead", fmt.Sprintf(`{"mailbox":"Nao existe %s"}`, token))
+}
+
+func TestIT_MailboxSubfolderRenameAndDelete(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	boxes := func() map[string]map[string]any {
+		t.Helper()
+		out := map[string]map[string]any{}
+		for _, m := range apiCall(t, cl, "Mailbox/get", `{}`)["list"].([]any) {
+			mb := m.(map[string]any)
+			out[mb["id"].(string)] = mb
+		}
+		return out
+	}
+	call := func(method, format string, a ...any) map[string]any {
+		t.Helper()
+		return apiCall(t, cl, method, fmt.Sprintf(format, a...))
+	}
+	refused := func(method, format string, a ...any) string {
+		t.Helper()
+		return apiErr(t, cl, method, fmt.Sprintf(format, a...))
+	}
+
+	top := "Clientes " + token
+	call("Mailbox/create", `{"name":%q}`, top)
+	c.deliver(c.user1, "Contrato "+token, "corpo")
+	c.deliver(c.user1, "Fica "+token, "corpo")
+	m := waitFor(t, cl, "INBOX", "Contrato "+token)
+	waitFor(t, cl, "INBOX", "Fica "+token)
+	call("Email/set", `{"mailbox":"INBOX","ids":[%v],"moveTo":%q}`, m["id"], top)
+	waitFor(t, cl, top, "Contrato "+token)
+
+	// a folder inside another
+	call("Mailbox/create", `{"name":"Ativos","parent":%q}`, top)
+	var child string
+	for id, b := range boxes() {
+		if b["parent"] == top && b["name"] == "Ativos" {
+			child = id
+		}
+	}
+	if child == "" {
+		t.Fatalf("the folder created inside %q is not listed under it: %v", top, boxes())
+	}
+	sep := strings.TrimSuffix(strings.TrimPrefix(child, top), "Ativos")
+	if len(sep) != 1 {
+		t.Fatalf("cannot tell the separator from %q", child)
+	}
+	refused("Mailbox/create", `{"name":"Ativos","parent":%q}`, top) // already there
+	if msg := refused("Mailbox/create", `{"name":"x","parent":"Nao existe %s"}`, token); msg != "pasta não encontrada" {
+		t.Errorf("a folder inside one that does not exist: %q", msg)
+	}
+	for _, bad := range []string{"a" + sep + "b", "a*", " x", `a\r\nb`} {
+		if msg := refused("Mailbox/create", `{"name":"%s","parent":%q}`, bad, top); msg != "nome de pasta inválido" {
+			t.Errorf("subfolder named %q: %q", bad, msg)
+		}
+	}
+
+	// renaming takes the messages and the folders inside along
+	res := call("Mailbox/rename", `{"mailbox":%q,"name":"Contas %s"}`, top, token)
+	renamed := "Contas " + token
+	if res["ok"] != true || res["id"] != renamed {
+		t.Errorf("rename answered %v, want the new id %q", res, renamed)
+	}
+	now := boxes()
+	if now[top] != nil || now[renamed] == nil {
+		t.Fatalf("after renaming, %q should be listed and %q not", renamed, top)
+	}
+	movedChild := renamed + sep + "Ativos"
+	if now[movedChild] == nil || now[movedChild]["parent"] != renamed || now[child] != nil {
+		t.Errorf("the folder inside did not follow the rename: %v", now)
+	}
+	waitFor(t, cl, renamed, "Contrato "+token)
+
+	// a folder inside keeps its place when renamed
+	res = call("Mailbox/rename", `{"mailbox":%q,"name":"Antigos"}`, movedChild)
+	child = renamed + sep + "Antigos"
+	if res["id"] != child || boxes()[child] == nil || boxes()[child]["parent"] != renamed {
+		t.Errorf("renaming a folder inside another answered %v; listed: %v", res, boxes()[child])
+	}
+	// the same name is nothing to do, not an error
+	if res := call("Mailbox/rename", `{"mailbox":%q,"name":"Antigos"}`, child); res["id"] != child {
+		t.Errorf("renaming to the same name answered %v", res)
+	}
+
+	other := "Outra " + token
+	call("Mailbox/create", `{"name":%q}`, other)
+	// deleting a message makes sure there is a trash folder, on a server that starts without one
+	c.deliver(c.user1, "Lixo "+token, "corpo")
+	call("Email/set", `{"mailbox":"INBOX","ids":[%v],"destroy":true}`, waitFor(t, cl, "INBOX", "Lixo "+token)["id"])
+	trash := boxByRole(t, cl, "trash")
+	if msg := refused("Mailbox/rename", `{"mailbox":%q,"name":%q}`, other, renamed); msg != "já existe uma pasta com esse nome" {
+		t.Errorf("renaming onto another folder: %q", msg)
+	}
+	for _, system := range []string{"INBOX", trash} {
+		if msg := refused("Mailbox/rename", `{"mailbox":%q,"name":"Nova %s"}`, system, token); msg != "as pastas do sistema não podem ser renomeadas nem excluídas" {
+			t.Errorf("renaming %s: %q", system, msg)
+		}
+		if msg := refused("Mailbox/delete", `{"mailbox":%q}`, system); msg != "as pastas do sistema não podem ser renomeadas nem excluídas" {
+			t.Errorf("deleting %s: %q", system, msg)
+		}
+	}
+	if msg := refused("Mailbox/rename", `{"mailbox":"Nao existe %s","name":"x"}`, token); msg != "pasta não encontrada" {
+		t.Errorf("renaming a folder that does not exist: %q", msg)
+	}
+	for _, bad := range []string{"", "  ", "a" + sep + "b", "a%", "x ", `a\nb`} {
+		if msg := refused("Mailbox/rename", `{"mailbox":%q,"name":"%s"}`, other, bad); msg != "nome de pasta inválido" {
+			t.Errorf("renaming to %q: %q", bad, msg)
+		}
+	}
+	refused("Mailbox/rename", `{"mailbox":%q}`, other)
+	refused("Mailbox/rename", `{"name":"x"}`)
+	refused("Mailbox/rename", `{"mailbox":%q,"name":"x","force":true}`, other)
+	if boxes()[other] == nil || boxes()[trash] == nil || boxes()["INBOX"] == nil {
+		t.Fatal("a refused rename or delete changed the folders")
+	}
+
+	// deleting: not with folders inside, not what does not exist
+	if msg := refused("Mailbox/delete", `{"mailbox":%q}`, renamed); msg != "a pasta tem subpastas: exclua as subpastas antes" {
+		t.Errorf("deleting a folder with folders inside: %q", msg)
+	}
+	if msg := refused("Mailbox/delete", `{"mailbox":"Nao existe %s"}`, token); msg != "pasta não encontrada" {
+		t.Errorf("deleting a folder that does not exist: %q", msg)
+	}
+	refused("Mailbox/delete", `{}`)
+	refused("Mailbox/delete", `{"mailbox":""}`)
+	refused("Mailbox/delete", `{"mailbox":%q,"recursive":true}`, renamed)
+	if boxes()[renamed] == nil || boxes()[child] == nil {
+		t.Fatal("a refused delete took a folder away")
+	}
+
+	// the folder that is open on this connection can be deleted too
+	call("Email/query", `{"mailbox":%q}`, child)
+	if res := call("Mailbox/delete", `{"mailbox":%q}`, child); res["ok"] != true {
+		t.Errorf("delete answered %v", res)
+	}
+	call("Email/query", `{"mailbox":%q}`, renamed)
+	call("Mailbox/delete", `{"mailbox":%q}`, renamed) // with a message in it
+	call("Mailbox/delete", `{"mailbox":%q}`, other)
+	now = boxes()
+	if now[child] != nil || now[renamed] != nil || now[other] != nil {
+		t.Errorf("deleted folders are still listed: %v", now)
+	}
+	if gone(t, cl, "INBOX", "Fica "+token) {
+		t.Error("deleting folders took a message out of the inbox")
+	}
 }
