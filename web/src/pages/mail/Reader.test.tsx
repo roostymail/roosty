@@ -8,7 +8,7 @@ import { allBoxes } from '../../test/data'
 import { fakeServer, settle } from '../../test/server'
 import { composer, setComposer } from './Composer'
 import Reader from './Reader'
-import { body, selected, setBody, setMailboxes, setMessages, setSelected, setView } from './store'
+import { body, frameDrawn, selected, setBody, setMailboxes, setMessages, setSelected, setView } from './store'
 
 /** Opens a message in the reader as the store would after loading it. */
 function show(m: Summary, b?: Body) {
@@ -322,5 +322,24 @@ describe('Reader: actions', () => {
     setView({ mailbox: 'Drafts', title: 'Rascunhos' })
     const { container } = show(summary(7, { mailbox: 'Drafts' }))
     expect(container.querySelector('.quick-reply')).toBeNull()
+  })
+})
+
+describe('Reader: knowing when the message is on the screen', () => {
+  it('says the body is drawn once the frame has loaded it, and not before', () => {
+    const { container } = show(summary(7))
+    expect(frameDrawn()).toBe(false)
+    fireEvent.load(container.querySelector('iframe')!)
+    expect(frameDrawn()).toBe(true)
+  })
+
+  it('is not drawn again until the frame loads the next body', () => {
+    const { container } = show(summary(7))
+    fireEvent.load(container.querySelector('iframe')!)
+    setBody(bodyOf(summary(7), { html: '<p>outra versão</p>', hasHtml: true }))
+    expect(frameDoc(container)).toContain('outra versão')
+    expect(frameDrawn()).toBe(false)
+    fireEvent.load(container.querySelector('iframe')!)
+    expect(frameDrawn()).toBe(true)
   })
 })

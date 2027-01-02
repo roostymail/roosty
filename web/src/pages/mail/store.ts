@@ -14,6 +14,8 @@ export const [loading, setLoading] = createSignal(false)
 export const [selected, setSelected] = createSignal<Summary | null>(null)
 export const [body, setBody] = createSignal<Body | null>(null)
 export const [bodyLoading, setBodyLoading] = createSignal(false)
+/** True once the reader has the body of the open message on the screen (its frame has loaded it). */
+export const [frameDrawn, setFrameDrawn] = createSignal(false)
 export const [screen, setScreen] = createSignal<'mail' | 'settings'>('mail')
 export const [drawer, setDrawer] = createSignal(false)
 

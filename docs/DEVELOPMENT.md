@@ -90,10 +90,14 @@ Test what the user sees and what reaches the server, not signals or internals. A
 
 Two pieces in `web/src/components/` are shared by every screen. Use them instead of the browser's own `prompt`, `confirm` or context menu; the browser walkthrough fails if a native dialog shows up.
 
-- `Dialog.tsx`: `askText({ title, label, validate })` answers the typed text or `null`; `askConfirm({ title, message, danger })` answers yes or no. One question at a time, focus kept inside and given back afterwards.
+- `Dialog.tsx`: `askText({ title, label, validate })` answers the typed text or `null`; `askConfirm({ title, message, danger })` answers yes or no; `askChoice({ title, label, options, create })` picks one of a list by typing; `showText({ title, text, note, action })` shows a text to read, always as text. One dialog at a time, focus kept inside and given back afterwards.
 - `Menu.tsx`: `openMenu({ at, label, entries })` opens a context menu at a pointer position or below an element. Entries are actions, separators and one level of submenus; the keyboard follows the ARIA menu pattern.
 
-What a message offers in its menu, folder by folder, is in `web/src/pages/mail/actions.ts`.
+What a message offers in its menu, folder by folder (`messageMenu`), and what a folder offers (`folderMenu`), is in `web/src/pages/mail/actions.ts`. Actions that take messages out of the list can be undone for a few seconds (`undoLast` in `store.ts`).
+
+Lists that refresh (messages, folders) are drawn by id, not by object: a row or a folder button stays the same element when its data changes, so it keeps the keyboard focus and a click in progress.
+
+Printing uses the `@media print` rules at the end of `styles.css`, which leave only the open message on the page. The message as the mail server has it comes from `GET /api/raw`, which only ever answers with a download.
 
 ## Security analysis
 

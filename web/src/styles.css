@@ -444,3 +444,16 @@ textarea.mono { font-family: ui-monospace, monospace; font-size: 13px; }
 .viewer-text { flex: 1; min-height: 120px; overflow: auto; margin: 12px 0 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px;
   background: var(--surface); color: var(--text); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .viewer-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Printing: only the open message goes to paper, in black on white whatever the theme, and as long as it needs. */
+@media print {
+  :root { --chrome: #fff; --list: #fff; --surface: #fff; --paper: #fff; --border: #bbb; --text: #000; --muted: #444; }
+  html, body, #app, .app, .body, .reader, .reader-scroll { height: auto !important; min-height: 0 !important; overflow: visible !important; display: block !important; background: #fff !important; }
+  .topbar, .sidebar, .scrim, .list, .toasts, .modal-scrim, .ctx-menu, .reader-bar, .reader-bottom, .reader .empty,
+  .reader .star, .reader .privacy, .reader .quick-reply, .reader .chip-btn, .reader .att-warning, .composer { display: none !important; }
+  .paper { border: 0 !important; padding: 0 !important; }
+  .reader-scroll { padding: 0 !important; }
+  .reader-scroll > * { margin-bottom: 14px; }
+  .mail-frame { break-inside: auto; }
+  a { color: inherit; }
+}

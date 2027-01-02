@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@solidjs/testing-library'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialogs } from '../../components/Dialog'
 import type { MenuEntry, MenuItem } from '../../components/Menu'
 import { setMe, setToasts, toasts } from '../../lib/state'
@@ -7,7 +7,7 @@ import { allBoxes, bodyOf, summary } from '../../test/data'
 import { fakeServer, settle, type FakeServer } from '../../test/server'
 import { batchBar, folderMenu, folderNameProblem, messageMenu, menuTitle, moveToFolder } from './actions'
 import { composer, setComposer } from './Composer'
-import { clearPicked, canUndo, forgetUndo, mailboxes, messages, selected, total, view, setBody, setMailboxes, setMessages, setSelected, setTotal, setView } from './store'
+import { body, clearPicked, canUndo, forgetUndo, frameDrawn, mailboxes, messages, selected, total, view, setBody, setMailboxes, setMessages, setSelected, setTotal, setView, setFrameDrawn } from './store'
 
 const labels = (entries: MenuEntry[]) => entries.map((e) => (e === 'separator' ? '—' : e.label))
 const pick = (entries: MenuEntry[], label: string) => {
@@ -792,7 +792,7 @@ describe('messageMenu: more', () => {
   it('is a submenu with what is done now and then, for one message', () => {
     const it = pick(messageMenu(messages()[1]), 'Mais')
     expect(it.run).toBeUndefined()
-    expect(it.items!.map((e) => e.label)).toEqual(['Copiar endereço do remetente', 'Baixar mensagem (.eml)', 'Ver código-fonte'])
+    expect(it.items!.map((e) => e.label)).toEqual(['Copiar endereço do remetente', 'Baixar mensagem (.eml)', 'Ver código-fonte', 'Imprimir'])
     expect(it.items!.every((e) => e.icon && !e.danger)).toBe(true)
   })
 
@@ -877,5 +877,82 @@ describe('messageMenu: more', () => {
     await settle()
     expect(told()).toEqual([['Não foi possível carregar o código-fonte da mensagem', 'error']])
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('messageMenu: printing', () => {
+  const told = () => toasts().map((t) => [t.text, t.kind])
+  const print = () => pick(messageMenu(messages()[1]), 'Mais').items!.find((e) => e.label === 'Imprimir')!.run!() as unknown as Promise<void>
+  let printed: ReturnType<typeof vi.fn>
+  beforeEach(() => {
+    printed = vi.fn()
+    vi.stubGlobal('print', printed)
+    setFrameDrawn(false)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    document.querySelectorAll('.mail-frame').forEach((f) => f.remove())
+  })
+  /** The reader's frame, as it is on the page while a message is open. */
+  const frame = () => document.body.appendChild(Object.assign(document.createElement('iframe'), { className: 'mail-frame' }))
+
+  it('prints the open message as it is', async () => {
+    setSelected(messages()[1])
+    setBody(bodyOf(messages()[1]))
+    await print()
+    expect(printed).toHaveBeenCalledTimes(1)
+    expect(srv.argsOf('Email/body')).toEqual([])
+  })
+
+  it('opens the message first when it is not the open one', async () => {
+    setSelected(messages()[0])
+    setBody(bodyOf(messages()[0]))
+    await print()
+    expect(srv.argsOf('Email/body')).toEqual([expect.objectContaining({ mailbox: 'INBOX', id: 7 })])
+    expect(selected()!.id).toBe(7)
+    expect(body()).not.toBeNull()
+    expect(printed).toHaveBeenCalledTimes(1)
+  })
+
+  it('prints nothing when the message cannot be opened', async () => {
+    srv.on('Email/body', () => { throw new Error('mensagem não encontrada') })
+    await print()
+    expect(printed).not.toHaveBeenCalled()
+    expect(told()).toEqual([['mensagem não encontrada', 'error']])
+  })
+
+  it('prints nothing when the user went to another message while it was opening', async () => {
+    const going = print()
+    setSelected(messages()[2])
+    setBody(bodyOf(messages()[2])) // the other message is open and drawn: it is not the one to print
+    await going
+    await settle()
+    expect(printed).not.toHaveBeenCalled()
+  })
+
+  it('waits for the reader to draw the message before printing', async () => {
+    setSelected(messages()[1])
+    setBody(bodyOf(messages()[1]))
+    frame()
+    const going = print()
+    await settle()
+    expect(printed).not.toHaveBeenCalled()
+    setFrameDrawn(true)
+    await going
+    expect(printed).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not wait for ever: after three seconds it prints what there is', async () => {
+    vi.useFakeTimers()
+    setSelected(messages()[1])
+    setBody(bodyOf(messages()[1]))
+    frame()
+    const going = print()
+    await vi.advanceTimersByTimeAsync(2900)
+    expect(printed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(200)
+    await going
+    expect(printed).toHaveBeenCalledTimes(1)
+    expect(frameDrawn()).toBe(false)
   })
 })

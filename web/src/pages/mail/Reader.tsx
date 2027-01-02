@@ -6,7 +6,7 @@ import Icon from '../../components/Icon'
 import { attachmentHref as hrefFor } from '../../lib/attachments'
 import { punycodeForm, senderLabel, senderWarnings } from '../../lib/sender'
 import type { Attachment } from '../../lib/api'
-import { body, bodyLoading, closeMessage, moveTo, openMessage, selected, setFlag, view } from './store'
+import { body, bodyLoading, closeMessage, moveTo, openMessage, selected, setFlag, view, setFrameDrawn } from './store'
 import { openComposer } from './Composer'
 import { deleteMessage } from './actions'
 
@@ -49,10 +49,12 @@ function MailFrame(props: { html: string }) {
     if (d?.documentElement) frame.style.height = `${d.documentElement.scrollHeight + 4}px`
   }
   createEffect(() => {
+    setFrameDrawn(false)
     frame.srcdoc = doc()
   })
   const onLoad = () => {
     fit()
+    setFrameDrawn(true)
     ro?.disconnect()
     const d = frame.contentDocument
     if (d?.body) {
@@ -61,7 +63,10 @@ function MailFrame(props: { html: string }) {
       d.querySelectorAll('img').forEach((img) => img.addEventListener('load', fit))
     }
   }
-  onCleanup(() => ro?.disconnect())
+  onCleanup(() => {
+    ro?.disconnect()
+    setFrameDrawn(false)
+  })
   return <iframe ref={frame} class="mail-frame" title="Conteúdo do email" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" onLoad={onLoad} />
 }
 
