@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@solidjs/testing-library'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialogs } from '../../components/Dialog'
 import type { MenuEntry, MenuItem } from '../../components/Menu'
 import { setMe, setToasts, toasts } from '../../lib/state'
@@ -42,7 +42,7 @@ describe('messageMenu: what is offered', () => {
   it('in the inbox: open, answer, mark, organize', () => {
     expect(labels(messageMenu(inBox('INBOX')))).toEqual([
       'Abrir', '—', 'Responder', 'Responder a todos', 'Encaminhar', '—',
-      'Marcar como não lida', 'Adicionar aos favoritos', '—', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir',
+      'Marcar como não lida', 'Adicionar aos favoritos', '—', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir', '—', 'Mais',
     ])
   })
 
@@ -57,7 +57,7 @@ describe('messageMenu: what is offered', () => {
     const keys = Object.fromEntries(m.filter((e): e is MenuItem => e !== 'separator').map((e) => [e.label, e.shortcut]))
     expect(keys).toEqual({
       Abrir: 'Enter', Responder: 'r', 'Responder a todos': 'a', Encaminhar: 'f', 'Marcar como não lida': undefined,
-      'Adicionar aos favoritos': 's', Arquivar: 'e', 'Mover para…': 'v', 'Marcar como spam': '!', Excluir: '#',
+      'Adicionar aos favoritos': 's', Arquivar: 'e', 'Mover para…': 'v', 'Marcar como spam': '!', Excluir: '#', Mais: undefined,
     })
     expect(m.filter((e): e is MenuItem => e !== 'separator' && !!e.danger).map((e) => e.label)).toEqual([])
     expect(m.every((e) => e === 'separator' || e.icon)).toBe(true)
@@ -186,9 +186,9 @@ describe('messageMenu: several messages', () => {
     const m = messageMenu(three())
     expect(labels(m)).toEqual([
       'Abrir', '—', 'Responder', 'Responder a todos', 'Encaminhar', '—',
-      'Marcar como lidas', 'Adicionar aos favoritos', '—', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir',
+      'Marcar como lidas', 'Adicionar aos favoritos', '—', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir', '—', 'Mais',
     ])
-    for (const l of ['Abrir', 'Responder', 'Responder a todos', 'Encaminhar']) {
+    for (const l of ['Abrir', 'Responder', 'Responder a todos', 'Encaminhar', 'Mais']) {
       expect(pick(m, l), l).toMatchObject({ disabled: true, hint: 'Só com uma mensagem selecionada' })
     }
     for (const l of ['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir']) {
@@ -769,5 +769,113 @@ describe('folderMenu: folders of the user', () => {
     expect(told()).toEqual([['a pasta tem subpastas: exclua as subpastas antes', 'error']])
     expect(view().mailbox).toBe('Projetos')
     expect(srv.argsOf('Mailbox/get')).toHaveLength(1)
+  })
+})
+
+describe('messageMenu: more', () => {
+  const told = () => toasts().map((t) => [t.text, t.kind])
+  const more = (m = messages()[1]) => pick(messageMenu(m), 'Mais').items!
+  const choose = (label: string, m = messages()[1]) => more(m).find((e) => e.label === label)!
+  /** Answers GET /api/raw with these bytes; everything else goes to the fake server. */
+  const rawIs = (bytes: Uint8Array | null, status = 200) => {
+    const asked: string[] = []
+    const rest = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!String(url).startsWith('/api/raw')) return rest(url, init)
+      asked.push(url)
+      if (!bytes) throw new TypeError('network down')
+      return { ok: status === 200, status, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) } as Response
+    })
+    return asked
+  }
+
+  it('is a submenu with what is done now and then, for one message', () => {
+    const it = pick(messageMenu(messages()[1]), 'Mais')
+    expect(it.run).toBeUndefined()
+    expect(it.items!.map((e) => e.label)).toEqual(['Copiar endereço do remetente', 'Baixar mensagem (.eml)', 'Ver código-fonte'])
+    expect(it.items!.every((e) => e.icon && !e.danger)).toBe(true)
+  })
+
+  it('is there in every folder, drafts included', () => {
+    for (const box of ['Drafts', 'Sent', 'Trash', 'Junk', 'Projetos']) expect(labels(messageMenu(inBox(box))).slice(-2), box).toEqual(['—', 'Mais'])
+  })
+
+  it('is turned off for several messages, with no submenu to open', () => {
+    const it = pick(messageMenu([summary(8), summary(7)]), 'Mais')
+    expect([it.disabled, it.hint, it.items]).toEqual([true, 'Só com uma mensagem selecionada', undefined])
+  })
+
+  it('copies the address of the sender, not the name', async () => {
+    const writeText = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    await choose('Copiar endereço do remetente').run!()
+    expect(writeText.mock.calls).toEqual([['ana@roosty.test']])
+    expect(told()).toEqual([['Endereço copiado', 'info']])
+  })
+
+  it.each([
+    ['the browser refuses', { writeText: async () => { throw new Error('denied') } }],
+    ['the browser has no clipboard', undefined],
+  ])('says so when %s', async (_why, clipboard) => {
+    vi.stubGlobal('navigator', { ...navigator, clipboard })
+    await choose('Copiar endereço do remetente').run!()
+    expect(told()).toEqual([['Não foi possível copiar o endereço', 'error']])
+  })
+
+  it('has no address to copy in a message without sender', () => {
+    const it = choose('Copiar endereço do remetente', summary(7, { from: [] }))
+    expect(it.disabled).toBe(true)
+  })
+
+  it('downloads the message from the server, as a file', async () => {
+    const clicked: { href: string | null; download: string | null; onPage: boolean }[] = []
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ href: this.getAttribute('href'), download: this.getAttribute('download'), onPage: this.isConnected })
+    })
+    await choose('Baixar mensagem (.eml)', summary(7, { mailbox: 'Projetos & mais' })).run!()
+    click.mockRestore()
+    expect(clicked).toEqual([{ href: '/api/raw?m=Projetos%20%26%20mais&id=7', download: '', onPage: true }])
+    expect(document.querySelector('a[href^="/api/raw"]')).toBeNull() // and leaves nothing behind
+  })
+
+  it('shows the source of the message as text', async () => {
+    render(() => <Dialogs />)
+    const source = 'Subject: Assunto 7\r\n\r\n<script>alert(1)</script> ação'
+    const asked = rawIs(new TextEncoder().encode(source))
+    await choose('Ver código-fonte').run!()
+    const d = await screen.findByRole('dialog', { name: 'Código-fonte da mensagem' })
+    expect(asked).toEqual(['/api/raw?m=INBOX&id=7'])
+    expect(d.querySelector('pre')!.textContent).toBe(source)
+    expect(d.querySelector('script')).toBeNull()
+    expect(d.querySelector('.dialog-text')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Baixar .eml' })).toBeTruthy()
+  })
+
+  it('shows bytes that are not valid text without failing', async () => {
+    render(() => <Dialogs />)
+    rawIs(new Uint8Array([0x4f, 0x69, 0xff, 0xfe, 0x21]))
+    await choose('Ver código-fonte').run!()
+    expect((await screen.findByRole('dialog')).querySelector('pre')!.textContent).toBe('Oi\ufffd\ufffd!')
+  })
+
+  it('shows only the start of a very long message, and says so', async () => {
+    render(() => <Dialogs />)
+    rawIs(new TextEncoder().encode('a'.repeat(300 * 1024) + 'FIM'))
+    await choose('Ver código-fonte').run!()
+    const d = await screen.findByRole('dialog')
+    expect(d.querySelector('pre')!.textContent).toHaveLength(256 * 1024)
+    expect(d.querySelector('.dialog-text')!.textContent).toBe('A mensagem é longa: aqui estão os primeiros 256 KB. Baixe o arquivo .eml para ver tudo.')
+  })
+
+  it.each([
+    ['the server refuses', new Uint8Array(), 404],
+    ['there is no connection', null, 200],
+  ])('says so when %s, and opens nothing', async (_why, bytes, status) => {
+    render(() => <Dialogs />)
+    rawIs(bytes, status)
+    await choose('Ver código-fonte').run!()
+    await settle()
+    expect(told()).toEqual([['Não foi possível carregar o código-fonte da mensagem', 'error']])
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@solidjs/testing-library'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { settle } from '../test/server'
-import { askConfirm, askText, dialogOpen, Dialogs, dismissDialog, askChoice, type Choice } from './Dialog'
+import { askConfirm, askText, dialogOpen, Dialogs, dismissDialog, askChoice, type Choice, showText } from './Dialog'
 
 /** The page under the dialog: a button that had the focus before it opened. */
 function page() {
@@ -392,5 +392,68 @@ describe('askChoice', () => {
     dismissDialog()
     expect(await answer()).toBeNull()
     expect(dialogOpen()).toBe(false)
+  })
+})
+
+describe('showText', () => {
+  const source = 'Subject: Oi\r\n\r\n<script>alert(1)</script><img src=x onerror=alert(2)>'
+
+  it('shows the text as text: nothing in it becomes part of the page', async () => {
+    page()
+    showText({ title: 'Código-fonte da mensagem', text: source })
+    const d = await screen.findByRole('dialog', { name: 'Código-fonte da mensagem' })
+    const pre = d.querySelector('pre')!
+    expect(pre.textContent).toBe(source)
+    expect(pre.children).toHaveLength(0)
+    expect(d.querySelector('script, img')).toBeNull()
+  })
+
+  it('closes with its button, and with Esc, and then answers', async () => {
+    page()
+    let closed = 0
+    showText({ title: 'Fonte', text: 'a' }).then(() => closed++)
+    fireEvent.click(await screen.findByRole('button', { name: 'Fechar' }))
+    await Promise.resolve()
+    expect([dialog(), closed]).toEqual([null, 1])
+    showText({ title: 'Fonte', text: 'a' }).then(() => closed++)
+    await screen.findByRole('dialog')
+    key('Escape')
+    await Promise.resolve()
+    expect([dialog(), closed]).toEqual([null, 2])
+  })
+
+  it('starts on the text, which scrolls with the keyboard, and Tab stays inside', async () => {
+    page()
+    showText({ title: 'Fonte', text: 'a', action: { label: 'Baixar .eml', run: () => {} } })
+    const d = await screen.findByRole('dialog')
+    const pre = d.querySelector('pre')!
+    expect(pre.getAttribute('tabindex')).toBe('0')
+    expect(pre.getAttribute('aria-label')).toBe('Fonte')
+    expect(document.activeElement).toBe(pre)
+    const close = screen.getByRole('button', { name: 'Fechar' })
+    close.focus()
+    key('Tab')
+    expect(document.activeElement).toBe(pre)
+    key('Tab', { shiftKey: true })
+    expect(document.activeElement).toBe(close)
+  })
+
+  it('shows a note when there is one, and an action that leaves the text open', async () => {
+    page()
+    let ran = 0
+    showText({ title: 'Fonte', text: 'a', note: 'Só o começo da mensagem.', action: { label: 'Baixar .eml', run: () => ran++ } })
+    const d = await screen.findByRole('dialog')
+    expect(d.textContent).toContain('Só o começo da mensagem.')
+    fireEvent.click(screen.getByRole('button', { name: 'Baixar .eml' }))
+    expect(ran).toBe(1)
+    expect(dialog()).not.toBeNull()
+  })
+
+  it('has no note and no second button unless asked', async () => {
+    page()
+    showText({ title: 'Fonte', text: 'a' })
+    const d = await screen.findByRole('dialog')
+    expect(d.querySelector('.dialog-text')).toBeNull()
+    expect(Array.from(d.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Fechar'])
   })
 })
