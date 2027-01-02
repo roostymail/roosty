@@ -66,7 +66,7 @@ describe('messageMenu: what is offered', () => {
   it.each([
     ['Archive', { without: ['Arquivar'], has: ['Excluir', 'Marcar como spam'] }],
     ['Sent', { without: ['Marcar como spam'], has: ['Arquivar', 'Responder'] }],
-    ['Drafts', { without: ['Responder', 'Responder a todos', 'Encaminhar', 'Marcar como spam', 'Arquivar', 'Mover para…'], has: ['Abrir', 'Excluir'] }],
+    ['Drafts', { without: ['Responder', 'Responder a todos', 'Encaminhar', 'Marcar como spam', 'Arquivar', 'Mover para…'], has: ['Abrir', 'Continuar escrevendo', 'Excluir'] }],
     ['Junk', { without: ['Marcar como spam', 'Arquivar'], has: ['Não é spam', 'Excluir'] }],
     ['Trash', { without: ['Excluir', 'Arquivar', 'Marcar como spam'], has: ['Restaurar', 'Excluir definitivamente'] }],
     ['Projetos', { without: ['Restaurar', 'Não é spam'], has: ['Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir'] }],
@@ -954,5 +954,28 @@ describe('messageMenu: printing', () => {
     await going
     expect(printed).toHaveBeenCalledTimes(1)
     expect(frameDrawn()).toBe(false)
+  })
+})
+
+describe('messageMenu: a draft', () => {
+  const draft = () => summary(12, { mailbox: 'Drafts', subject: 'Proposta', unread: false })
+
+  it('is continued from the menu: the draft opens, then the composer with it', async () => {
+    pick(messageMenu(draft()), 'Continuar escrevendo').run!()
+    await settle()
+    expect(srv.argsOf('Email/body')).toEqual([{ mailbox: 'Drafts', id: 12, allowRemote: false }])
+    expect([selected()?.id, composer()?.replaceDraft]).toEqual([12, 12])
+  })
+
+  it('is not offered for several at once, nor outside the Drafts folder', () => {
+    expect(pick(messageMenu([draft(), summary(13, { mailbox: 'Drafts' })]), 'Continuar escrevendo').disabled).toBe(true)
+    expect(labels(messageMenu(summary(7)))).not.toContain('Continuar escrevendo')
+  })
+
+  it('opens no composer when the draft could not be opened', async () => {
+    srv.on('Email/body', () => { throw new Error('mensagem não encontrada') })
+    pick(messageMenu(draft()), 'Continuar escrevendo').run!()
+    await settle()
+    expect(composer()).toBeNull()
   })
 })

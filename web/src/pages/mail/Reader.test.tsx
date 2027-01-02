@@ -323,6 +323,7 @@ describe('Reader: actions', () => {
   })
 
   it('offers no quick reply inside the drafts folder', () => {
+    setMailboxes(allBoxes())
     setView({ mailbox: 'Drafts', title: 'Rascunhos' })
     const { container } = show(summary(7, { mailbox: 'Drafts' }))
     expect(container.querySelector('.quick-reply')).toBeNull()
@@ -345,5 +346,47 @@ describe('Reader: knowing when the message is on the screen', () => {
     expect(frameDrawn()).toBe(false)
     fireEvent.load(container.querySelector('iframe')!)
     expect(frameDrawn()).toBe(true)
+  })
+})
+
+describe('Reader: a draft', () => {
+  const draft = () => summary(12, { mailbox: 'Drafts', subject: 'Proposta', unread: false })
+
+  it('offers to go on writing it, and nothing that answers it', () => {
+    setMailboxes(allBoxes())
+    setView({ mailbox: 'Drafts', title: 'Rascunhos' })
+    const { container } = show(draft())
+    expect([...container.querySelectorAll('.reader-actions button')].map((b) => b.textContent)).toEqual(['Continuar escrevendo'])
+    expect([...container.querySelectorAll('.reader-bottom button')].map((b) => b.textContent)).toEqual(['Continuar escrevendo'])
+    expect(container.querySelector('.quick-reply')).toBeNull()
+    fireEvent.click(container.querySelector('.reader-actions button')!)
+    expect([composer()?.subject, composer()?.replaceDraft]).toEqual(['Proposta', 12])
+  })
+
+  it('waits for the text of the draft before offering to continue it', () => {
+    setMailboxes(allBoxes())
+    const { container } = show(draft())
+    const buttons = () => [...container.querySelectorAll<HTMLButtonElement>('.reader-actions button, .reader-bottom button')]
+    setBody(null) // still on its way from the server
+    expect(buttons().map((b) => b.disabled)).toEqual([true, true])
+    fireEvent.click(buttons()[0])
+    expect(composer()).toBeNull()
+    setBody(bodyOf(draft()))
+    expect(buttons().map((b) => b.disabled)).toEqual([false, false])
+  })
+
+  it('knows a draft by its folder, whatever the folder is called and whatever is on the screen', () => {
+    setMailboxes([{ id: 'INBOX.Rascunhos', name: 'Rascunhos', role: 'drafts', total: 1, unread: 0 }])
+    setView({ mailbox: 'INBOX', title: 'Favoritos', flagged: true })
+    const { container } = show(summary(12, { mailbox: 'INBOX.Rascunhos' }))
+    expect(container.querySelector('.reader-actions')!.textContent).toBe('Continuar escrevendo')
+  })
+
+  it('any other message is answered, not continued', () => {
+    setMailboxes(allBoxes())
+    const { container } = show(summary(7))
+    expect([...container.querySelectorAll('.reader-actions button')].map((b) => b.textContent)).toEqual(['Responder', 'Responder a todos', 'Encaminhar'])
+    expect(container.querySelector('.quick-reply')).not.toBeNull()
+    expect(screen.queryByText('Continuar escrevendo')).toBeNull()
   })
 })

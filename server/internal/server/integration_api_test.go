@@ -1001,3 +1001,44 @@ func TestIT_ForwardSendsTheOriginalAttachmentsToAnotherAccount(t *testing.T) {
 		t.Errorf("Ana got %q", s)
 	}
 }
+
+// A draft is opened again to be finished, so it must come back as written:
+// nobody added to it, and the hidden copies still there.
+func TestIT_DraftComesBackAsItWasWritten(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	addrs := func(m map[string]any, field string) string {
+		var out []string
+		list, _ := m[field].([]any)
+		for _, a := range list {
+			out = append(out, a.(map[string]any)["email"].(string))
+		}
+		return strings.Join(out, ",")
+	}
+	message := func(subject string) map[string]any {
+		drafts := boxByRole(t, cl, "drafts")
+		m := waitFor(t, cl, drafts, subject)
+		return apiCall(t, cl, "Email/body", fmt.Sprintf(`{"mailbox":%q,"id":%v}`, drafts, m["id"]))["message"].(map[string]any)
+	}
+
+	apiCall(t, cl, "Email/saveDraft", fmt.Sprintf(`{"subject":"Vazio %s","html":"<p>ainda sem destinatário</p>"}`, token))
+	empty := message("Vazio " + token)
+	if got := addrs(empty, "to") + addrs(empty, "cc") + addrs(empty, "bcc"); got != "" {
+		t.Errorf("a draft to nobody came back addressed to %q", got)
+	}
+
+	apiCall(t, cl, "Email/saveDraft", fmt.Sprintf(
+		`{"subject":"Completo %s","html":"<p>quase pronto</p>","to":[%q],"cc":["lucas@roosty.test"],"bcc":["Arquivo <arquivo@roosty.test>","fin@roosty.test"],"inReplyTo":"<pergunta-%s@roosty.test>","references":"<inicio-%s@roosty.test>"}`,
+		token, c.user2, token, token))
+	full := message("Completo " + token)
+	if addrs(full, "to") != c.user2 || addrs(full, "cc") != "lucas@roosty.test" || addrs(full, "bcc") != "arquivo@roosty.test,fin@roosty.test" {
+		t.Errorf("to=%q cc=%q bcc=%q", addrs(full, "to"), addrs(full, "cc"), addrs(full, "bcc"))
+	}
+	if full["inReplyTo"] != "<pergunta-"+token+"@roosty.test>" {
+		t.Errorf("inReplyTo = %v", full["inReplyTo"])
+	}
+	if want := "<inicio-" + token + "@roosty.test> <pergunta-" + token + "@roosty.test>"; full["references"] != want {
+		t.Errorf("references = %v, want %s", full["references"], want)
+	}
+}

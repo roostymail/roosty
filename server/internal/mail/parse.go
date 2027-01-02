@@ -53,10 +53,12 @@ type Parsed struct {
 	From        []Address    `json:"from"`
 	To          []Address    `json:"to"`
 	Cc          []Address    `json:"cc"`
+	Bcc         []Address    `json:"bcc"` // only a message the user has not sent yet has them
 	ReplyTo     []Address    `json:"replyTo"`
 	Date        time.Time    `json:"date"`
 	MessageID   string       `json:"messageId"`
 	References  string       `json:"references"`
+	InReplyTo   string       `json:"inReplyTo"`
 	Text        string       `json:"text"`
 	HTML        string       `json:"-"`
 	Attachments []Attachment `json:"attachments"`
@@ -151,11 +153,14 @@ func Parse(r io.Reader) (*Parsed, error) {
 		return nil, err
 	}
 	h := gomail.Header{Header: e.Header}
-	p := &Parsed{From: addrList(h, "From"), To: addrList(h, "To"), Cc: addrList(h, "Cc"), ReplyTo: addrList(h, "Reply-To"), Attachments: []Attachment{}}
+	p := &Parsed{From: addrList(h, "From"), To: addrList(h, "To"), Cc: addrList(h, "Cc"), Bcc: addrList(h, "Bcc"), ReplyTo: addrList(h, "Reply-To"), Attachments: []Attachment{}}
 	p.Subject, _ = h.Subject()
 	p.Date, _ = h.Date()
 	p.MessageID = h.Get("Message-Id")
 	p.References = strings.TrimSpace(h.Get("References"))
+	if v := strings.TrimSpace(h.Get("In-Reply-To")); reMsgID.MatchString(v) {
+		p.InReplyTo = v // one message id, or nothing: it is written by whoever sent the message
+	}
 
 	deadline := time.Now().Add(maxParseTime)
 	budget := MaxMessageSize // decoded bytes this message may keep in memory
