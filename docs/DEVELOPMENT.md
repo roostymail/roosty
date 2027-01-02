@@ -76,6 +76,16 @@ Put Roosty behind a reverse proxy with HTTPS in production (Traefik, Caddy or Ng
 make test
 ```
 
+### Interface tests
+
+`npm test` in `web/` runs Vitest with jsdom. Files end in `.test.ts`, or `.test.tsx` when they render a component with [Solid Testing Library](https://github.com/solidjs/solid-testing-library).
+
+- `src/test/server.ts` stands in for the Roosty server: `fakeServer({ 'Email/query': (args) => ... })` answers API calls, resolves `#key` references like the real one and keeps what was asked, so a test checks both what the screen shows and what was sent.
+- `src/test/data.ts` has sample folders and messages with the project's fictional personas.
+- `src/test/setup.ts` unmounts components after each test.
+
+Test what the user sees and what reaches the server, not signals or internals. A test that passes on the first run proves little: break the code it covers and watch it fail before trusting it.
+
 ## Security analysis
 
 `make sast` runs two checks that CI also runs on every pull request:
