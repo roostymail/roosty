@@ -307,6 +307,34 @@ await step('mover para uma pasta, existente e nova', async () => {
   await page.waitForFunction(() => document.body.textContent.includes('Movida para Suspeitas'), { timeout: 5000 })
   await inFolder('Suspeitas', 'aviso@')
 })
+await step('desfazer', async () => {
+  await clickText('.nav-item', 'Entrada'); await wait(1200)
+  const rowWith = async (text) => {
+    for (const r of await page.$$('.row')) if ((await r.evaluate((e) => e.textContent)).includes(text)) return r
+    return null
+  }
+  const rowsAre = (n) => page.waitForFunction((n) => document.querySelectorAll('.row').length === n, { timeout: 8000 }, n)
+  const says = (text) => page.waitForFunction((t) => [...document.querySelectorAll('.toast')].some((e) => e.textContent.includes(t)), { timeout: 8000 }, text)
+  const total = await page.$$eval('.row', (r) => r.length)
+  // arquivar com o atalho e desfazer pelo botão do aviso
+  await (await rowWith('GitHub')).click(); await wait(1000)
+  await page.keyboard.press('e')
+  await rowsAre(total - 1); await says('Mensagem arquivada')
+  await shot('18m-aviso-com-desfazer')
+  await clickText('.toast button', 'Desfazer')
+  await says('Ação desfeita'); await rowsAre(total)
+  if (!(await rowWith('GitHub'))) throw new Error('a mensagem arquivada não voltou para a Entrada')
+  // excluir com o atalho e desfazer com Ctrl+Z
+  await (await rowWith('Ana Ribeiro')).click(); await wait(1000)
+  await page.keyboard.press('#')
+  await rowsAre(total - 1); await says('Movida para a Lixeira')
+  await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control')
+  await says('Ação desfeita'); await rowsAre(total)
+  if (!(await rowWith('Ana Ribeiro'))) throw new Error('a mensagem excluída não voltou para a Entrada')
+  await clickText('.nav-item', 'Lixeira'); await wait(1200)
+  if (await rowWith('Ana Ribeiro')) throw new Error('a mensagem continua na Lixeira depois de desfazer')
+  await clickText('.nav-item', 'Entrada'); await wait(1200)
+})
 await step('configurações: temas', async () => {
   await page.click('.account'); await wait(200)
   await clickText('.menu-item', 'Configurações'); await wait(500)

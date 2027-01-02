@@ -8,6 +8,7 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -487,5 +488,77 @@ func TestIT_SendCopiesReplyAndDraft(t *testing.T) {
 		if !gone(t, ana, "INBOX", "Recusada "+token) {
 			t.Errorf("%s: a message was delivered anyway", about)
 		}
+	}
+}
+
+// A move answers with where the messages went and the ids they have there,
+// which is what "undo" needs to bring them back.
+func TestIT_MoveAnswersWhereTheMessagesWent(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	for _, s := range []string{"Um", "Dois", "Fica"} {
+		c.deliver(c.user1, s+" "+token, "corpo")
+	}
+	id := func(subject string) any { return waitFor(t, cl, "INBOX", subject+" "+token)["id"] }
+	moved := func(res map[string]any) (string, []any) {
+		t.Helper()
+		m, ok := res["moved"].(map[string]any)
+		if !ok {
+			t.Fatalf("no \"moved\" in the answer: %v", res)
+		}
+		box, _ := m["mailbox"].(string)
+		ids, _ := m["ids"].([]any)
+		return box, ids
+	}
+	subjects := func(box string, ids []any) []string {
+		t.Helper()
+		out := []string{}
+		for _, i := range ids {
+			s, _ := summary(t, cl, box, i)["subject"].(string)
+			out = append(out, strings.TrimSuffix(s, " "+token))
+		}
+		sort.Strings(out)
+		return out
+	}
+
+	// to a role folder: the answer names the folder and the new ids
+	res := apiCall(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%v,%v],"moveToRole":"archive"}`, id("Um"), id("Dois")))
+	box, ids := moved(res)
+	if box != boxByRole(t, cl, "archive") {
+		t.Errorf("moved to %q, want the archive folder %q", box, boxByRole(t, cl, "archive"))
+	}
+	if got := subjects(box, ids); !reflect.DeepEqual(got, []string{"Dois", "Um"}) {
+		t.Fatalf("the ids of the answer are %v in %s, want the two messages that were moved", got, box)
+	}
+
+	// undo: the same call the other way, with those ids
+	back := apiCall(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":%q,"ids":[%v,%v],"moveTo":"INBOX"}`, box, ids[0], ids[1]))
+	inbox, again := moved(back)
+	if inbox != "INBOX" {
+		t.Errorf("moved back to %q, want INBOX", inbox)
+	}
+	if got := subjects("INBOX", again); !reflect.DeepEqual(got, []string{"Dois", "Um"}) {
+		t.Errorf("after undo the inbox has %v under the new ids, want both messages", got)
+	}
+	if !gone(t, cl, box, "Um "+token) {
+		t.Error("the message is still in the archive after being moved back")
+	}
+
+	// deleting from the inbox is a move to the trash, and says so
+	res = apiCall(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%v],"destroy":true}`, id("Um")))
+	trash, tids := moved(res)
+	if trash != boxByRole(t, cl, "trash") || len(tids) != 1 {
+		t.Fatalf("delete answered %q %v, want one id in the trash", trash, tids)
+	}
+	// deleting from the trash is for good: nothing to bring back
+	res = apiCall(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":%q,"ids":[%v],"destroy":true}`, trash, tids[0]))
+	if _, has := res["moved"]; has || res["ok"] != true {
+		t.Errorf("a permanent delete must not say the message was moved: %v", res)
+	}
+	// a change of flags moves nothing
+	res = apiCall(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%v],"flagged":true}`, id("Fica")))
+	if _, has := res["moved"]; has || res["ok"] != true {
+		t.Errorf("a flag change must not say the message was moved: %v", res)
 	}
 }

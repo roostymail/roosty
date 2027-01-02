@@ -214,17 +214,22 @@ func (s *Server) dispatch(r *http.Request, u *userCtx, sess *mail.Session, name 
 			}
 			a.MoveTo = dest
 		}
+		res := setResult{OK: true}
 		if a.MoveTo != "" {
-			if err := sess.Move(a.Mailbox, a.IDs, a.MoveTo); err != nil {
+			ids, err := sess.Move(a.Mailbox, a.IDs, a.MoveTo)
+			if err != nil {
 				return nil, err
 			}
+			res.moved(a.MoveTo, ids)
 		}
 		if a.Destroy {
-			if err := sess.Destroy(a.Mailbox, a.IDs); err != nil {
+			trash, ids, err := sess.Destroy(a.Mailbox, a.IDs)
+			if err != nil {
 				return nil, err
 			}
+			res.moved(trash, ids)
 		}
-		return map[string]bool{"ok": true}, nil
+		return res, nil
 
 	case "Email/send", "Email/saveDraft":
 		var a struct {
@@ -273,7 +278,7 @@ func (s *Server) dispatch(r *http.Request, u *userCtx, sess *mail.Session, name 
 		}
 		if a.ReplaceID > 0 {
 			if drafts, err := sess.FindRole("drafts", false); err == nil {
-				_ = sess.Destroy(drafts, []uint32{a.ReplaceID})
+				_, _, _ = sess.Destroy(drafts, []uint32{a.ReplaceID})
 			}
 		}
 		for _, id := range a.Attachments {
@@ -309,6 +314,24 @@ func knownMethod(name string) string {
 		return m
 	}
 	return "unknown"
+}
+
+// setResult is the answer of Email/set. Moved is there when messages went to
+// another mailbox and the mail server told their ids in it.
+type setResult struct {
+	OK    bool     `json:"ok"`
+	Moved *movedTo `json:"moved,omitempty"`
+}
+
+type movedTo struct {
+	Mailbox string   `json:"mailbox"`
+	IDs     []uint32 `json:"ids"`
+}
+
+func (r *setResult) moved(mailbox string, ids []uint32) {
+	if mailbox != "" && len(ids) > 0 {
+		r.Moved = &movedTo{Mailbox: mailbox, IDs: ids}
+	}
 }
 
 func sessCreate(sess *mail.Session, name string) error { return sess.CreateMailbox(name) }
