@@ -11,6 +11,17 @@ export const boxes = (): Mailbox[] => [
   { id: 'Projetos', name: 'Projetos', total: 1, unread: 0 },
 ]
 
+/** Every system folder, as a server with all of them has. */
+export const allBoxes = (): Mailbox[] => [
+  { id: 'INBOX', name: 'INBOX', role: 'inbox', total: 3, unread: 2 },
+  { id: 'Drafts', name: 'Drafts', role: 'drafts', total: 1, unread: 0 },
+  { id: 'Sent', name: 'Sent', role: 'sent', total: 1, unread: 0 },
+  { id: 'Archive', name: 'Archive', role: 'archive', total: 1, unread: 0 },
+  { id: 'Junk', name: 'Junk', role: 'junk', total: 1, unread: 0 },
+  { id: 'Trash', name: 'Trash', role: 'trash', total: 1, unread: 0 },
+  { id: 'Projetos', name: 'Projetos', total: 1, unread: 0 },
+]
+
 export function summary(id: number, patch: Partial<Summary> = {}): Summary {
   return {
     id, mailbox: 'INBOX', from: [ANA], to: [MARINA], subject: `Assunto ${id}`, date: '2026-10-01T12:00:00Z',

@@ -173,6 +173,57 @@ await step('link no compositor pelo diálogo', async () => {
   await shot('18d-link-inserido')
   await page.click('.composer [aria-label="Descartar"]')
 })
+await step('menu de contexto da mensagem', async () => {
+  await clickText('.nav-item', 'Entrada'); await wait(1200)
+  const onScreen = async () => {
+    const r = await page.$eval('.ctx-menu', (e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom, innerWidth, innerHeight] })
+    if (r[0] < 0 || r[1] < 0 || r[2] > r[4] || r[3] > r[5]) throw new Error('o menu saiu da tela: ' + r.join(', '))
+  }
+  // botão direito: abre no ponteiro, com o foco na primeira ação, sem abrir a mensagem
+  await clickText('.row', 'GitHub').catch(() => {})
+  await page.keyboard.press('u'); await wait(200)
+  const row = (await page.$$('.row'))[1]
+  await row.click({ button: 'right' })
+  await page.waitForSelector('.ctx-menu[role="menu"]')
+  const first = await page.evaluate(() => document.activeElement.querySelector('.ctx-label')?.textContent)
+  if (first !== 'Abrir') throw new Error('o foco não está na primeira ação: ' + first)
+  if (await page.$('.reader .subject')) throw new Error('o clique direito abriu a mensagem')
+  await onScreen()
+  await wait(150); await shot('18e-menu-contexto')
+  await page.keyboard.press('Escape')
+  if (await page.$('.ctx-menu')) throw new Error('Esc não fechou o menu')
+  // perto da borda de baixo o menu vira para cima
+  await page.setViewport({ width: 1440, height: 430 }); await wait(200)
+  await (await page.$$('.row'))[2].click({ button: 'right' })
+  await page.waitForSelector('.ctx-menu'); await onScreen()
+  await shot('18f-menu-na-borda')
+  await page.setViewport({ width: 1440, height: 900 }); await wait(200)
+  if (await page.$('.ctx-menu')) throw new Error('o menu ficou aberto depois de a janela mudar de tamanho')
+  // teclado: Shift+F10 abre, uma letra vai até a ação, Enter escolhe
+  const stars = () => page.$$eval('.row .star.on', (l) => l.length)
+  const before = await stars()
+  await page.focus('.row')
+  await page.keyboard.down('Shift'); await page.keyboard.press('F10'); await page.keyboard.up('Shift')
+  await page.waitForSelector('.ctx-menu')
+  await page.keyboard.press('a')
+  const at = await page.evaluate(() => document.activeElement.querySelector('.ctx-label')?.textContent)
+  if (at !== 'Adicionar aos favoritos') throw new Error('a letra levou para: ' + at)
+  await page.keyboard.press('Enter'); await wait(400)
+  if ((await stars()) !== before + 1) throw new Error('a mensagem não foi para os favoritos')
+  const back = await page.evaluate(() => document.activeElement.classList.contains('row'))
+  if (!back) throw new Error('o foco não voltou para a mensagem')
+  // botão "mais ações" e uma ação que tira a mensagem da lista
+  const n = await page.$$eval('.row', (r) => r.length)
+  let lucas
+  for (const r of await page.$$('.row')) if ((await r.evaluate((e) => e.textContent)).includes('Lucas Martins')) lucas = r
+  if (!lucas) throw new Error('não achei a mensagem de Lucas Martins')
+  await lucas.hover()
+  await (await lucas.$('[aria-label="Mais ações"]')).click()
+  await page.waitForSelector('.ctx-menu'); await onScreen()
+  await clickText('.ctx-item', 'Arquivar')
+  await page.waitForFunction((n) => document.querySelectorAll('.row').length === n - 1, { timeout: 5000 }, n)
+  await wait(300); await shot('18g-arquivada-pelo-menu')
+})
 await step('configurações: temas', async () => {
   await page.click('.account'); await wait(200)
   await clickText('.menu-item', 'Configurações'); await wait(500)

@@ -8,6 +8,7 @@ import { punycodeForm, senderLabel, senderWarnings } from '../../lib/sender'
 import type { Attachment } from '../../lib/api'
 import { body, bodyLoading, closeMessage, moveTo, openMessage, selected, setFlag, view } from './store'
 import { openComposer } from './Composer'
+import { deleteMessage } from './actions'
 
 const FRAME_CSS = `
 html,body{margin:0;padding:0;background:transparent}
@@ -109,7 +110,7 @@ export default function Reader() {
           <span class="grow" />
           <button class="icon-btn" title="Arquivar (e)" aria-label="Arquivar" onClick={() => moveTo(m()!, 'archive', 'Mensagem arquivada')}><Icon name="archive" /></button>
           <button class="icon-btn" title="Spam (!)" aria-label="Marcar como spam" onClick={() => moveTo(m()!, 'junk', 'Movida para Spam')}><Icon name="alert" /></button>
-          <button class="icon-btn danger" title="Excluir (#)" aria-label="Excluir" onClick={() => moveTo(m()!, 'destroy', 'Mensagem excluída')}><Icon name="trash" /></button>
+          <button class="icon-btn danger" title="Excluir (#)" aria-label="Excluir" onClick={() => deleteMessage(m()!)}><Icon name="trash" /></button>
           <button class="icon-btn" title="Marcar como não lida" aria-label="Marcar como não lida" onClick={() => { setFlag(m()!, 'seen', false); closeMessage() }}><Icon name="mail" /></button>
           <button class="icon-btn desktop-only" title="Fechar" aria-label="Fechar" onClick={closeMessage}><Icon name="x" /></button>
         </div>

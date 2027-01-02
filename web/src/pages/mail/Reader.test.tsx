@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import type { Body, Summary } from '../../lib/api'
 import { me, setMe, setToasts, toasts } from '../../lib/state'
 import { bodyOf, summary } from '../../test/data'
+import { Dialogs } from '../../components/Dialog'
+import { allBoxes } from '../../test/data'
 import { fakeServer, settle } from '../../test/server'
 import { composer, setComposer } from './Composer'
 import Reader from './Reader'
@@ -251,7 +253,7 @@ describe('Reader: actions', () => {
   it.each([
     ['Arquivar', { moveToRole: 'archive' }, 'Mensagem arquivada'],
     ['Marcar como spam', { moveToRole: 'junk' }, 'Movida para Spam'],
-    ['Excluir', { destroy: true }, 'Mensagem excluída'],
+    ['Excluir', { destroy: true }, 'Movida para a Lixeira'],
   ])('%s sends the message away and says so', async (label, args, said) => {
     const { srv } = open()
     fireEvent.click(screen.getByLabelText(label))
@@ -259,6 +261,30 @@ describe('Reader: actions', () => {
     expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [7], ...args }])
     expect(toasts().map((t) => t.text)).toEqual([said])
     expect(selected()?.id).toBe(1)
+  })
+
+  it('inside the Trash, Excluir asks before deleting for good', async () => {
+    const srv = fakeServer({ 'Email/set': () => ({ ok: true }), 'Mailbox/get': () => ({ list: [] }) })
+    setMailboxes(allBoxes())
+    setView({ mailbox: 'Trash', title: 'Lixeira' })
+    const m = summary(7, { mailbox: 'Trash', unread: false })
+    setMessages([m])
+    setSelected(m)
+    setBody(bodyOf(m))
+    render(() => (
+      <>
+        <Reader />
+        <Dialogs />
+      </>
+    ))
+    fireEvent.click(screen.getByLabelText('Excluir'))
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([])
+    expect(screen.getByRole('dialog').textContent).toContain('Excluir definitivamente?')
+    fireEvent.click(screen.getByRole('dialog').querySelector('button[type=submit]')!)
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'Trash', ids: [7], destroy: true }])
+    expect(toasts().map((t) => t.text)).toEqual(['Mensagem excluída para sempre'])
   })
 
   it('the star turns the favorite on and off', async () => {

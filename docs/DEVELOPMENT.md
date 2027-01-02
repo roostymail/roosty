@@ -86,6 +86,15 @@ make test
 
 Test what the user sees and what reaches the server, not signals or internals. A test that passes on the first run proves little: break the code it covers and watch it fail before trusting it.
 
+### Interface building blocks
+
+Two pieces in `web/src/components/` are shared by every screen. Use them instead of the browser's own `prompt`, `confirm` or context menu; the browser walkthrough fails if a native dialog shows up.
+
+- `Dialog.tsx`: `askText({ title, label, validate })` answers the typed text or `null`; `askConfirm({ title, message, danger })` answers yes or no. One question at a time, focus kept inside and given back afterwards.
+- `Menu.tsx`: `openMenu({ at, label, entries })` opens a context menu at a pointer position or below an element. Entries are actions, separators and one level of submenus; the keyboard follows the ARIA menu pattern.
+
+What a message offers in its menu, folder by folder, is in `web/src/pages/mail/actions.ts`.
+
 ## Security analysis
 
 `make sast` runs two checks that CI also runs on every pull request:
