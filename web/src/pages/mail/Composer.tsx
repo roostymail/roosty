@@ -3,6 +3,7 @@ import { createSignal, For, onMount, Show } from 'solid-js'
 import { batch, upload, Upload } from '../../lib/api'
 import { formatSize, fullDate, me, toast } from '../../lib/state'
 import Icon from '../../components/Icon'
+import { askText } from '../../components/Dialog'
 import { body, loadMailboxes, loadMessages, selected, view, roleBox } from './store'
 
 interface Draft {
@@ -92,9 +93,22 @@ export default function Composer() {
     editor.focus()
     document.execCommand(cmd, false, arg)
   }
-  const addLink = () => {
-    const url = window.prompt('Endereço do link (https://…)')
-    if (url && /^https?:\/\//i.test(url)) exec('createLink', url)
+  const addLink = async () => {
+    // The dialog takes the focus, and with it the selection: keep the words
+    // the user marked and mark them again before making the link.
+    const sel = getSelection()
+    const marked = sel?.rangeCount && editor.contains(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null
+    const url = await askText({
+      title: 'Inserir link', label: 'Endereço do link', placeholder: 'https://…', confirm: 'Inserir',
+      validate: (v) => (/^https?:\/\//i.test(v) ? undefined : 'O endereço precisa começar com https:// ou http://'),
+    })
+    if (!url) return
+    editor.focus()
+    if (marked) {
+      getSelection()?.removeAllRanges()
+      getSelection()?.addRange(marked)
+    }
+    document.execCommand('createLink', false, url)
   }
 
   const addFiles = async (list: FileList | null) => {

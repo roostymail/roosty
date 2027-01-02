@@ -1,5 +1,5 @@
 // End-to-end walkthrough against a fresh stack (make e2e): setup wizard, login,
-// reading, privacy, XSS isolation, attachments, reply, folders, themes, mobile.
+// reading, privacy, XSS isolation, attachments, reply, folders, dialogs, themes, mobile.
 import puppeteer from 'puppeteer-core'
 
 import { mkdirSync } from 'node:fs'
@@ -20,7 +20,8 @@ const errors = []
 const page = await browser.newPage()
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
 page.on('pageerror', (e) => errors.push('pageerror: ' + e.message))
-page.on('dialog', (d) => d.dismiss())
+// The app asks its questions in its own dialogs: a browser prompt or confirm is an error.
+page.on('dialog', (d) => { errors.push('diálogo do navegador: ' + d.message()); d.dismiss() })
 await page.setViewport({ width: 1440, height: 900 })
 const shot = (n) => page.screenshot({ path: OUT + n + '.png' })
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -137,6 +138,40 @@ await step('pasta Enviados', async () => {
   const n = await page.$$eval('.row', (r) => r.length)
   if (n < 1) throw new Error('Enviados vazio')
   await shot('18-enviados')
+})
+await step('nova pasta pelo diálogo', async () => {
+  await page.click('.sidebar [aria-label="Nova pasta"]')
+  await page.waitForSelector('.modal.dialog input')
+  const focused = await page.evaluate(() => document.activeElement === document.querySelector('.modal.dialog input'))
+  if (!focused) throw new Error('o campo do diálogo não recebeu o foco')
+  await page.keyboard.type('Clientes')
+  await wait(200); await shot('18b-nova-pasta')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => [...document.querySelectorAll('.sidebar .nav-item')].some((b) => b.textContent.includes('Clientes')), { timeout: 10000 })
+  if (await page.$('.modal.dialog')) throw new Error('o diálogo ficou aberto')
+})
+await step('link no compositor pelo diálogo', async () => {
+  await clickText('.compose-btn', 'Escrever')
+  await page.waitForSelector('.composer-editor')
+  await page.click('.composer-editor')
+  await page.keyboard.type('Veja o site')
+  await page.evaluate(() => getSelection().selectAllChildren(document.querySelector('.composer-editor')))
+  await page.click('.composer-tools [aria-label="Link"]')
+  await page.waitForSelector('.modal.dialog input')
+  await page.keyboard.type('roosty.dev')
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('.modal.dialog [role="alert"]')
+  await wait(200); await shot('18c-link-recusado')
+  await page.$eval('.modal.dialog input', (el) => el.select())
+  await page.keyboard.type('https://roosty.dev')
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('.composer-editor a[href="https://roosty.dev"]', { timeout: 5000 })
+  const linked = await page.$eval('.composer-editor a', (a) => a.textContent)
+  if (linked !== 'Veja o site') throw new Error('o link ficou em "' + linked + '", não no texto selecionado')
+  const back = await page.evaluate(() => document.querySelector('.composer-editor').contains(document.activeElement) || document.activeElement === document.querySelector('.composer-editor'))
+  if (!back) throw new Error('o foco não voltou para o texto da mensagem')
+  await shot('18d-link-inserido')
+  await page.click('.composer [aria-label="Descartar"]')
 })
 await step('configurações: temas', async () => {
   await page.click('.account'); await wait(200)

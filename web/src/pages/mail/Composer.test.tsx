@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@solidjs/testing-library'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Dialogs } from '../../components/Dialog'
 import { setMe, setToasts, toasts } from '../../lib/state'
 import { ANA, bodyOf, boxes, MARINA, summary } from '../../test/data'
 import { fakeServer, settle, type FakeServer } from '../../test/server'
@@ -358,6 +359,62 @@ describe('Composer: pasted content', () => {
     Object.defineProperty(ev, 'clipboardData', { value: { getData: (t: string) => (t === 'text/html' ? '' : 'só texto') } })
     editor(container).dispatchEvent(ev)
     expect(ev.defaultPrevented).toBe(false)
+    expect(exec).not.toHaveBeenCalled()
+  })
+})
+
+describe('Composer: links', () => {
+  /** The composer with one word selected in the body, and the link button pressed. */
+  async function linking() {
+    const exec = vi.fn()
+    document.execCommand = exec
+    const ask = vi.spyOn(window, 'prompt')
+    openComposer('new')
+    const { container } = render(() => (
+      <>
+        <Composer />
+        <Dialogs />
+      </>
+    ))
+    writeBody(container, 'Veja o site')
+    const text = editor(container).querySelector('p')!.firstChild!
+    const range = document.createRange()
+    range.setStart(text, 7)
+    range.setEnd(text, 11)
+    getSelection()!.removeAllRanges()
+    getSelection()!.addRange(range)
+    fireEvent.mouseDown(screen.getByLabelText('Link'))
+    await settle()
+    return { container, exec, ask, address: screen.getByLabelText('Endereço do link') as HTMLInputElement }
+  }
+  const accept = () => fireEvent.click(screen.getByRole('button', { name: 'Inserir' }))
+
+  it('asks for the address in a dialog of the app and links the words that were selected', async () => {
+    const { exec, ask, address } = await linking()
+    getSelection()!.removeAllRanges() // the field takes the selection away from the text, as a browser does
+    fireEvent.input(address, { target: { value: 'https://roosty.dev/docs' } })
+    accept()
+    await settle()
+    expect(ask).not.toHaveBeenCalled()
+    expect(exec).toHaveBeenCalledWith('createLink', false, 'https://roosty.dev/docs')
+    expect(getSelection()!.toString()).toBe('site')
+    expect(screen.queryByLabelText('Endereço do link')).toBeNull()
+  })
+
+  it.each(['javascript:alert(1)', 'data:text/html,<script>steal()</script>', 'roosty.dev', 'file:///etc/passwd'])('refuses %s as an address', async (bad) => {
+    const { exec, address } = await linking()
+    fireEvent.input(address, { target: { value: bad } })
+    accept()
+    await settle()
+    expect(screen.getByRole('alert').textContent).toBe('O endereço precisa começar com https:// ou http://')
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  it('changes nothing when the user gives up', async () => {
+    const { exec, address } = await linking()
+    fireEvent.input(address, { target: { value: 'https://roosty.dev' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    await settle()
     expect(exec).not.toHaveBeenCalled()
   })
 })
