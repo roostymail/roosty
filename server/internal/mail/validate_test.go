@@ -70,6 +70,8 @@ func TestSession_RefusesBadMailboxBeforeTouchingTheServer(t *testing.T) {
 		"Move source":   func() error { _, err := s.Move(evil, []uint32{1}, "Arquivo"); return err },
 		"Move target":   func() error { _, err := s.Move("INBOX", []uint32{1}, evil); return err },
 		"Destroy":       func() error { _, _, err := s.Destroy(evil, []uint32{1}); return err },
+		"MarkAllSeen":   func() error { return s.MarkAllSeen(evil) },
+		"Empty":         func() error { return s.Empty(evil) },
 		"Append":        func() error { return s.Append(evil, []byte("x"), nil) },
 		"CreateMailbox": func() error { return s.CreateMailbox(evil) },
 	}

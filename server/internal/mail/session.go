@@ -456,7 +456,47 @@ func (s *Session) SetFlag(mailbox string, ids []uint32, flag imap.Flag, on bool)
 	return s.c.Store(toUIDSet(ids), &imap.StoreFlags{Op: op, Silent: true, Flags: []imap.Flag{flag}}, nil).Close()
 }
 
-// Move moves messages to another mailbox, with a COPY fallback.
+// everyUID is "1:*": all the messages of the selected mailbox, however many.
+var everyUID = imap.UIDSet{imap.UIDRange{Start: 1, Stop: 0}}
+
+// MarkAllSeen marks every message of a mailbox as read.
+func (s *Session) MarkAllSeen(mailbox string) error {
+	if err := s.selectBox(mailbox); err != nil {
+		return err
+	}
+	return s.c.Store(everyUID, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagSeen}}, nil).Close()
+}
+
+// ErrNotEmptiable is the refusal to empty a mailbox that is not the Trash or
+// the Junk mailbox.
+var ErrNotEmptiable = errors.New("só a Lixeira e o Spam podem ser esvaziados")
+
+// Empty deletes, for good, every message of the Trash or of the Junk mailbox.
+// Any other mailbox is refused: the role is looked up on the mail server, not
+// taken from the name.
+func (s *Session) Empty(mailbox string) error {
+	if err := ValidMailbox(mailbox); err != nil {
+		return err
+	}
+	boxes, err := s.Mailboxes()
+	if err != nil {
+		return err
+	}
+	ok := false
+	for _, b := range boxes {
+		if b.ID == mailbox && (b.Role == "trash" || b.Role == "junk") {
+			ok = true
+		}
+	}
+	if !ok {
+		return ErrNotEmptiable
+	}
+	if err := s.selectBox(mailbox); err != nil {
+		return err
+	}
+	return s.expunge(everyUID)
+}
+
 // Move takes messages to another mailbox. It answers with the ids they have
 // there, when the server says so: that is what lets a move be undone.
 func (s *Session) Move(mailbox string, ids []uint32, dest string) ([]uint32, error) {
