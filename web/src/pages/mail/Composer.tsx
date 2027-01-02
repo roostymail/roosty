@@ -70,6 +70,8 @@ export default function Composer() {
   const [showCc, setShowCc] = createSignal(d.showCc)
   const [files, setFiles] = createSignal<(Upload & { pending?: boolean })[]>([])
   const [sending, setSending] = createSignal(false)
+  const [saving, setSaving] = createSignal(false)
+  const busy = () => sending() || saving()
   const [maximized, setMaximized] = createSignal(false)
   let editor!: HTMLDivElement
   let fileInput!: HTMLInputElement
@@ -120,7 +122,11 @@ export default function Composer() {
     attachments: files().filter((f) => !f.pending).map((f) => f.id),
   })
 
+  // One request at a time: the shortcut and the close button work while the
+  // send button is disabled, and a second request would send the message twice
+  // or save a draft of a message that is on its way.
   const send = async () => {
+    if (busy()) return
     if (!split(to()).length && !split(cc()).length && !split(bcc()).length) {
       toast('Adicione pelo menos um destinatário', 'error')
       return
@@ -144,6 +150,8 @@ export default function Composer() {
   }
 
   const saveDraft = async () => {
+    if (busy()) return
+    setSaving(true)
     try {
       await batch([['Email/saveDraft', payload(), 'd']])
       setComposer(null)
@@ -151,6 +159,8 @@ export default function Composer() {
       loadMailboxes()
     } catch (e) {
       toast((e as Error).message, 'error')
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -222,7 +232,7 @@ export default function Composer() {
           </div>
         </Show>
         <div class="composer-foot">
-          <button class="btn primary" disabled={sending()} onClick={send}><Icon name="send" size={16} />{sending() ? 'Enviando…' : 'Enviar'}</button>
+          <button class="btn primary" disabled={busy()} onClick={send}><Icon name="send" size={16} />{sending() ? 'Enviando…' : 'Enviar'}</button>
           <span class="muted small desktop-only">Ctrl/⌘ + Enter envia</span>
           <span class="grow" />
           <button class="icon-btn" title="Descartar" aria-label="Descartar" onClick={() => setComposer(null)}><Icon name="trash" /></button>
