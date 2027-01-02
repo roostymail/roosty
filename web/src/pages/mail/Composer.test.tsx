@@ -5,7 +5,7 @@ import { setMe, setToasts, toasts } from '../../lib/state'
 import { ANA, bodyOf, boxes, MARINA, summary } from '../../test/data'
 import { fakeServer, settle, type FakeServer } from '../../test/server'
 import Composer, { composer, openComposer, setComposer } from './Composer'
-import { setBody, setMailboxes, setSelected, setView } from './store'
+import { selected, setBody, setMailboxes, setSelected, setView } from './store'
 
 const said = () => toasts().map((t) => [t.text, t.kind])
 const type = (c: HTMLElement, id: string, value: string) => fireEvent.input(c.querySelector(id)!, { target: { value } })
@@ -527,5 +527,136 @@ describe('Composer: forwarding with the attachments of the original', () => {
     fireEvent.click(screen.getByText('Enviar'))
     await settle()
     expect(srv.argsOf('Email/send')[0].forward).toEqual({ mailbox: 'INBOX', id: 7, parts: [2] })
+  })
+})
+
+describe('Composer: continuing a draft', () => {
+  const PDF = { index: 2, name: 'proposta.pdf', type: 'application/pdf', size: 2048, inline: false }
+  const LOGO = { index: 4, name: 'logo.png', type: 'image/png', size: 900, inline: true }
+  const DRAFT = () => summary(12, { mailbox: 'Drafts', subject: 'Proposta' })
+  /** A draft open in the reader, as after clicking it in the Drafts folder. */
+  const draftOpen = (message: Parameters<typeof bodyOf>[2] = {}, patch: Parameters<typeof bodyOf>[1] = {}) => {
+    setMailboxes(boxes())
+    setView({ mailbox: 'Drafts', title: 'Rascunhos' })
+    setSelected(DRAFT())
+    setBody(bodyOf(DRAFT(), patch, { subject: 'Proposta', to: [], ...message }))
+  }
+  const editing = (...args: Parameters<typeof draftOpen>) => {
+    draftOpen(...args)
+    openComposer('draft')
+    return render(() => <Composer />)
+  }
+
+  it('opens the draft as it was written', () => {
+    setMe({ email: MARINA.email, prefs: { signature: 'Marina' } })
+    draftOpen(
+      {
+        to: [ANA], cc: [{ name: '', email: 'lucas@roosty.test' }], bcc: [{ name: 'Arquivo', email: 'arquivo@roosty.test' }],
+        inReplyTo: '<pergunta@roosty.test>', references: '<inicio@roosty.test> <pergunta@roosty.test>', attachments: [PDF, LOGO],
+      },
+      { hasHtml: true, html: '<p>Quase <b>pronto</b></p><script>steal()</script><img src="/img/s/e"><style>p{color:red}</style>' },
+    )
+    openComposer('draft')
+    const d = composer()!
+    expect([d.to, d.cc, d.bcc, d.showCc]).toEqual(['Ana Ribeiro <ana@roosty.test>', 'lucas@roosty.test', 'Arquivo <arquivo@roosty.test>', true])
+    expect(d.subject).toBe('Proposta') // as it is: no "Re:" or "Fwd:" in front
+    expect(d.html).toBe('<p>Quase <b>pronto</b></p>') // the text alone: no second signature, nothing that runs or loads
+    expect([d.inReplyTo, d.references]).toEqual(['<pergunta@roosty.test>', '<inicio@roosty.test>'])
+    expect(d.forward).toEqual({ mailbox: 'Drafts', id: 12, parts: [PDF] })
+    expect(d.replaceDraft).toBe(12)
+  })
+
+  it('a name with a comma comes back as one address, not two', async () => {
+    const srv = mailServer()
+    editing({ to: [{ name: 'Ribeiro, Ana', email: 'ana@roosty.test' }, { name: 'Lucas "Lu" Martins', email: 'lucas@roosty.test' }] })
+    expect(composer()!.to).toBe('"Ribeiro, Ana" <ana@roosty.test>, "Lucas \\"Lu\\" Martins" <lucas@roosty.test>')
+    fireEvent.click(screen.getByText('Enviar'))
+    await settle()
+    expect(srv.argsOf('Email/send')[0].to).toEqual(['"Ribeiro, Ana" <ana@roosty.test>', '"Lucas \\"Lu\\" Martins" <lucas@roosty.test>'])
+  })
+
+  it('shows the copy fields when there is only a hidden copy', () => {
+    draftOpen({ bcc: [{ name: '', email: 'arquivo@roosty.test' }] })
+    openComposer('draft')
+    expect([composer()!.cc, composer()!.bcc, composer()!.showCc]).toEqual(['', 'arquivo@roosty.test', true])
+  })
+
+  it('a draft with nothing in it yet opens ready to be written', () => {
+    draftOpen({ text: '' })
+    openComposer('draft')
+    const d = composer()!
+    expect([d.to, d.cc, d.bcc, d.showCc, d.inReplyTo, d.references, d.forward]).toEqual(['', '', '', false, undefined, undefined, undefined])
+    expect(d.html).toBe('<p><br></p>')
+  })
+
+  it('a draft in plain text comes back as text', () => {
+    draftOpen({ text: 'linha 1\n<b>não é negrito</b>' })
+    openComposer('draft')
+    expect(composer()!.html).toBe('linha 1<br>&lt;b&gt;não é negrito&lt;/b&gt;')
+  })
+
+  it('keeps the thread as it is when the draft answers nothing', () => {
+    draftOpen({ references: '<a@roosty.test> <b@roosty.test>' })
+    openComposer('draft')
+    expect([composer()!.inReplyTo, composer()!.references]).toEqual([undefined, '<a@roosty.test> <b@roosty.test>'])
+  })
+
+  it('only a message of the Drafts folder is continued', () => {
+    reading()
+    setMailboxes(boxes())
+    openComposer('draft')
+    expect(composer()).toBeNull()
+  })
+
+  it('saving again takes the place of the draft, closes it in the reader and refreshes the folder', async () => {
+    const srv = mailServer()
+    const { container } = editing({ to: [ANA] }, { hasHtml: true, html: '<p>um</p>' })
+    writeBody(container, 'dois')
+    fireEvent.click(screen.getByLabelText('Fechar e salvar rascunho'))
+    await settle()
+    const saved = srv.argsOf('Email/saveDraft')[0]
+    expect([saved.replaceDraft, saved.html, saved.to]).toEqual([12, '<p>dois</p>', ['Ana Ribeiro <ana@roosty.test>']])
+    expect(selected()).toBeNull() // that copy is gone: the new one has another number
+    expect(srv.argsOf('Email/query')).toHaveLength(1)
+  })
+
+  it('sending it takes it out of the drafts', async () => {
+    const srv = mailServer()
+    editing({ to: [ANA], attachments: [PDF] })
+    fireEvent.click(screen.getByText('Enviar'))
+    await settle()
+    const sent = srv.argsOf('Email/send')[0]
+    expect([sent.replaceDraft, sent.forward]).toEqual([12, { mailbox: 'Drafts', id: 12, parts: [2] }])
+    expect(selected()).toBeNull()
+    expect(srv.argsOf('Email/query')).toHaveLength(1)
+  })
+
+  it('leaves the reader alone when the user is reading something else by then', async () => {
+    mailServer()
+    editing({ to: [ANA] })
+    setView({ mailbox: 'INBOX', title: 'Entrada' })
+    setSelected(summary(12)) // the same number in another folder is another message
+    fireEvent.click(screen.getByText('Enviar'))
+    await settle()
+    expect(selected()?.mailbox).toBe('INBOX')
+  })
+
+  it('the draft stays open in the reader when it could not be saved', async () => {
+    const srv = mailServer()
+    srv.on('Email/saveDraft', () => { throw new Error('sem espaço na caixa') })
+    editing({ to: [ANA] })
+    fireEvent.click(screen.getByLabelText('Fechar e salvar rascunho'))
+    await settle()
+    expect(selected()?.id).toBe(12)
+    expect(composer()).not.toBeNull()
+  })
+
+  it('a message written from scratch replaces no draft', async () => {
+    const srv = mailServer()
+    const { container } = write()
+    type(container, '#compose-to', ANA.email)
+    fireEvent.click(screen.getByText('Enviar'))
+    await settle()
+    expect('replaceDraft' in srv.argsOf('Email/send')[0]).toBe(false)
   })
 })

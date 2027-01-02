@@ -72,7 +72,7 @@ export async function moveToFolder(list: Summary[]) {
 }
 
 /** Opens the message if it is not the one on screen, then the composer about it. */
-async function compose(m: Summary, mode: 'reply' | 'replyAll' | 'forward') {
+async function compose(m: Summary, mode: 'reply' | 'replyAll' | 'forward' | 'draft') {
   const open = () => selected()?.id === m.id && selected()?.mailbox === m.mailbox && !!body()
   if (!open()) await openMessage(m)
   if (open()) openComposer(mode) // not when it failed to open: there would be nothing to quote
@@ -165,7 +165,7 @@ function groups(list: Summary[]): MenuItem[][] {
   }
   return [
     [single({ id: 'open', label: 'Abrir', icon: 'mailOpen', shortcut: 'Enter', run: () => openMessage(m) })],
-    role === 'drafts' ? [] : [
+    role === 'drafts' ? [single({ id: 'edit', label: 'Continuar escrevendo', icon: 'pencil', run: () => compose(m, 'draft') })] : [
       single({ id: 'reply', label: 'Responder', icon: 'reply', shortcut: 'r', run: () => compose(m, 'reply') }),
       single({ id: 'reply-all', label: 'Responder a todos', icon: 'replyAll', shortcut: 'a', run: () => compose(m, 'replyAll') }),
       single({ id: 'forward', label: 'Encaminhar', icon: 'forward', shortcut: 'f', run: () => compose(m, 'forward') }),

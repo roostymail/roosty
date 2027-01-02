@@ -43,6 +43,10 @@ type Draft struct {
 	InReplyTo   string
 	References  string
 	Attachments []OutgoingAttachment
+	// Unsent marks a message kept to be finished later, not one going out:
+	// it may have nobody to go to yet, and it remembers its hidden copies.
+	// Only ever stored in the user's own Drafts folder.
+	Unsent bool
 }
 
 func parseList(list []string) ([]*gomail.Address, error) {
@@ -78,15 +82,18 @@ func Build(d Draft) ([]byte, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(to)+len(cc)+len(bcc) == 0 {
+	if len(to)+len(cc)+len(bcc) == 0 && !d.Unsent {
 		return nil, nil, fmt.Errorf("adicione pelo menos um destinatário")
 	}
 	var h gomail.Header
 	h.SetDate(time.Now())
 	h.SetAddressList("From", []*gomail.Address{{Name: d.FromName, Address: d.FromEmail}})
-	h.SetAddressList("To", to)
+	h.SetAddressList("To", to) // writes no header for an empty list
 	if len(cc) > 0 {
 		h.SetAddressList("Cc", cc)
+	}
+	if d.Unsent && len(bcc) > 0 {
+		h.SetAddressList("Bcc", bcc)
 	}
 	h.SetSubject(d.Subject)
 	domain := "roosty.local"

@@ -6,7 +6,7 @@ import Icon from '../../components/Icon'
 import { attachmentHref as hrefFor } from '../../lib/attachments'
 import { punycodeForm, senderLabel, senderWarnings } from '../../lib/sender'
 import type { Attachment } from '../../lib/api'
-import { body, bodyLoading, closeMessage, moveTo, openMessage, selected, setFlag, view, setFrameDrawn } from './store'
+import { body, bodyLoading, closeMessage, moveTo, openMessage, selected, setFlag, view, setFrameDrawn, roleBox } from './store'
 import { openComposer } from './Composer'
 import { deleteMessage } from './actions'
 
@@ -87,7 +87,8 @@ export default function Reader() {
       toast((e as Error).message, 'error')
     }
   }
-  const isRole = (r: string) => view().mailbox === r
+  // A draft is known by the folder it is in, whatever the server calls it and whatever list is on the screen.
+  const isDraft = () => !!m() && roleBox('drafts')?.id === m()!.mailbox
   const attachmentHref = (part: number) => hrefFor(m()!.mailbox, m()!.id, part)
   // The dangerous attachment whose warning is open, if any. Closed when another message opens.
   const [risky, setRisky] = createSignal<Attachment>()
@@ -108,9 +109,11 @@ export default function Reader() {
         <div class="reader-bar">
           <button class="icon-btn mobile-only" aria-label="Voltar" onClick={closeMessage}><Icon name="arrowLeft" /></button>
           <div class="reader-actions desktop-only">
-            <button class="pill" onClick={() => openComposer('reply')}><Icon name="reply" size={16} />Responder</button>
-            <button class="pill" onClick={() => openComposer('replyAll')}><Icon name="replyAll" size={16} />Responder a todos</button>
-            <button class="pill" onClick={() => openComposer('forward')}><Icon name="forward" size={16} />Encaminhar</button>
+            <Show when={!isDraft()} fallback={<button class="pill" disabled={!b()} onClick={() => openComposer('draft')}><Icon name="pencil" size={16} />Continuar escrevendo</button>}>
+              <button class="pill" onClick={() => openComposer('reply')}><Icon name="reply" size={16} />Responder</button>
+              <button class="pill" onClick={() => openComposer('replyAll')}><Icon name="replyAll" size={16} />Responder a todos</button>
+              <button class="pill" onClick={() => openComposer('forward')}><Icon name="forward" size={16} />Encaminhar</button>
+            </Show>
           </div>
           <span class="grow" />
           <button class="icon-btn" title="Arquivar (e)" aria-label="Arquivar" onClick={() => moveTo(m()!, 'archive', 'Mensagem arquivada')}><Icon name="archive" /></button>
@@ -201,15 +204,17 @@ export default function Reader() {
               </Show>
             </Show>
           </Show>
-          <Show when={!isRole('Drafts')}>
+          <Show when={!isDraft()}>
             <button class="quick-reply desktop-only" onClick={() => openComposer('reply')}>
               <Icon name="reply" /><span>Responder para {senderLabel(sender())}…</span>
             </button>
           </Show>
         </div>
         <div class="reader-bottom mobile-only">
-          <button class="btn primary" onClick={() => openComposer('reply')}><Icon name="reply" size={16} />Responder</button>
-          <button class="btn" onClick={() => openComposer('forward')}><Icon name="forward" size={16} />Encaminhar</button>
+          <Show when={!isDraft()} fallback={<button class="btn primary" disabled={!b()} onClick={() => openComposer('draft')}><Icon name="pencil" size={16} />Continuar escrevendo</button>}>
+            <button class="btn primary" onClick={() => openComposer('reply')}><Icon name="reply" size={16} />Responder</button>
+            <button class="btn" onClick={() => openComposer('forward')}><Icon name="forward" size={16} />Encaminhar</button>
+          </Show>
         </div>
       </Show>
     </section>

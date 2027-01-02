@@ -312,9 +312,7 @@ func (s *Server) dispatch(r *http.Request, u *userCtx, sess *mail.Session, name 
 			d.Attachments = append(d.Attachments, atts...)
 		}
 		if name == "Email/saveDraft" {
-			if len(d.To)+len(d.Cc)+len(d.Bcc) == 0 {
-				d.To = []string{u.creds.Email}
-			}
+			d.Unsent = true // kept as written: hidden copies included, and nobody added
 			msg, _, err := mail.Build(d)
 			if err != nil {
 				return nil, err

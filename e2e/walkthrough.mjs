@@ -517,6 +517,62 @@ await step('menu de contexto das pastas: subpasta, renomear e excluir', async ()
   await listed('Contas', false)
   await page.waitForFunction(() => document.querySelector('.list-head h2')?.textContent === 'Entrada', { timeout: 8000 })
 })
+await step('rascunho: salvar, continuar escrevendo e enviar', async () => {
+  const drafts = () => page.$$eval('.row', (l) => l.filter((r) => r.textContent.includes('Rascunho do passeio')).length)
+  const openDraft = async () => {
+    await clickText('.row', 'Rascunho do passeio')
+    // o botão só fica disponível quando o texto do rascunho chegou
+    await page.waitForFunction(() => [...document.querySelectorAll('.reader-actions button')].some((b) => b.textContent.includes('Continuar escrevendo') && !b.disabled), { timeout: 8000 })
+    const answers = await page.$$eval('.reader-actions button', (l) => l.map((b) => b.textContent))
+    if (answers.length !== 1) throw new Error('um rascunho não se responde nem se encaminha: ' + answers.join(', '))
+    await clickText('.reader-actions button', 'Continuar escrevendo')
+    await page.waitForSelector('.composer-editor')
+  }
+  const closed = () => page.waitForFunction(() => !document.querySelector('.composer'), { timeout: 10000 })
+  // escrever e fechar: vira rascunho, com o destinatário e a cópia oculta
+  await clickText('.compose-btn', 'Escrever')
+  await page.waitForSelector('.composer-editor')
+  await page.type('#compose-to', 'ana@roosty.test')
+  await clickText('.composer button', 'Cc/Cco')
+  await page.type('#compose-bcc', 'Ana Ribeiro <ana@roosty.test>') // quem já recebe: o passo não muda a Entrada
+  await page.type('#compose-subject', 'Rascunho do passeio')
+  await page.click('.composer-editor', { offset: { x: 12, y: 12 } })
+  await page.keyboard.type('Primeira versão.')
+  await page.click('.composer [aria-label="Fechar e salvar rascunho"]')
+  await closed()
+  // a pasta nasce com o primeiro rascunho: aparece na barra lateral assim que a lista de pastas volta
+  await page.waitForFunction(() => [...document.querySelectorAll('.sidebar .nav-item')].some((b) => b.textContent.includes('Rascunhos')), { timeout: 10000 })
+  await clickText('.nav-item', 'Rascunhos')
+  await page.waitForFunction(() => [...document.querySelectorAll('.row')].some((r) => r.textContent.includes('Rascunho do passeio')), { timeout: 10000 })
+  // continuar: volta como foi escrito
+  await openDraft()
+  const back = await page.evaluate(() => ({
+    to: document.querySelector('#compose-to').value, bcc: document.querySelector('#compose-bcc')?.value,
+    subject: document.querySelector('#compose-subject').value, text: document.querySelector('.composer-editor').textContent,
+  }))
+  if (back.to !== 'ana@roosty.test' || back.bcc !== 'Ana Ribeiro <ana@roosty.test>' || back.subject !== 'Rascunho do passeio' || !back.text.includes('Primeira versão.')) {
+    throw new Error('o rascunho não voltou como foi escrito: ' + JSON.stringify(back))
+  }
+  await page.click('.composer-editor', { offset: { x: 12, y: 12 } })
+  await page.keyboard.down('Control'); await page.keyboard.press('End'); await page.keyboard.up('Control')
+  await page.keyboard.type(' Segunda versão.')
+  await wait(200); await shot('19a-rascunho-continuado')
+  // salvar de novo troca o rascunho, não cria outro
+  await page.click('.composer [aria-label="Fechar e salvar rascunho"]')
+  await closed()
+  await page.waitForFunction(() => !document.querySelector('.reader .subject'), { timeout: 8000 })
+  await wait(1200)
+  if ((await drafts()) !== 1) throw new Error('salvar de novo deixou ' + (await drafts()) + ' rascunhos')
+  // enviar tira o rascunho da pasta
+  await openDraft()
+  const text = await page.$eval('.composer-editor', (e) => e.textContent)
+  if (!text.includes('Primeira versão.') || !text.includes('Segunda versão.')) throw new Error('a segunda versão não foi salva: ' + text)
+  await clickText('.composer-foot button', 'Enviar')
+  await closed()
+  await page.waitForFunction(() => ![...document.querySelectorAll('.row')].some((r) => r.textContent.includes('Rascunho do passeio')), { timeout: 10000 })
+  await shot('19b-rascunho-enviado')
+  await clickText('.nav-item', 'Entrada'); await wait(1200)
+})
 await step('configurações: temas', async () => {
   await page.click('.account'); await wait(200)
   await clickText('.menu-item', 'Configurações'); await wait(500)

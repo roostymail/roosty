@@ -4,7 +4,7 @@ import { batch, upload, type Attachment, type Upload } from '../../lib/api'
 import { formatSize, fullDate, me, toast } from '../../lib/state'
 import Icon from '../../components/Icon'
 import { askText } from '../../components/Dialog'
-import { body, loadMailboxes, loadMessages, selected, view, roleBox } from './store'
+import { body, closeMessage, loadMailboxes, loadMessages, selected, view, roleBox } from './store'
 
 interface Draft {
   key: number
@@ -12,6 +12,8 @@ interface Draft {
   inReplyTo?: string; references?: string; showCc: boolean
   /** Attachments of the message being forwarded that go along. The server reads them from the mailbox: only their numbers are sent. */
   forward?: { mailbox: string; id: number; parts: Attachment[] }
+  /** The draft in the Drafts folder this message is a newer version of: saving or sending takes its place. */
+  replaceDraft?: number
 }
 
 export const [composer, setComposer] = createSignal<Draft | null>(null)
@@ -19,16 +21,50 @@ const [minimized, setMinimized] = createSignal(false)
 let keySeq = 0
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
-const fmt = (a: { name?: string; email: string }) => (a.name ? `${a.name} <${a.email}>` : a.email)
+/** An address as it is typed in a recipient field. A name with punctuation that means something there goes in quotes, or "Ribeiro, Ana" would read as two addresses. */
+const quoted = (name: string) => (/[,;:<>@()[\]"\\]/.test(name) ? `"${name.replace(/(["\\])/g, '\\$1')}"` : name)
+const fmt = (a: { name?: string; email: string }) => (a.name ? `${quoted(a.name)} <${a.email}>` : a.email)
+/** The same address as it is read in the text of a message, where nothing needs quoting. */
+const shown = (a: { name?: string; email: string }) => (a.name ? `${a.name} <${a.email}>` : a.email)
 
 function signature() {
   const s = me()?.prefs.signature
   return s ? `<p><br></p><div class="signature">-- <br>${esc(s).replace(/\n/g, '<br>')}</div>` : ''
 }
 
-export function openComposer(mode: 'new' | 'reply' | 'replyAll' | 'forward' = 'new') {
+/** The draft open in the reader, ready to be written further: as it was saved, with nothing added. */
+function fromDraft(): Draft | null {
+  const m = selected()
+  const b = body()
+  if (!m || !b || roleBox('drafts')?.id !== m.mailbox) return null
+  const msg = b.message
+  const list = (l?: { name?: string; email: string }[]) => (l || []).map(fmt).join(', ')
+  const inReplyTo = msg.inReplyTo || undefined
+  // Sending adds the message answered to the end of the thread: take it off, or it would be there twice.
+  const thread = (msg.references || '').trim()
+  const references = inReplyTo && thread.endsWith(inReplyTo) ? thread.slice(0, -inReplyTo.length).trim() : thread
+  const parts = msg.attachments.filter((a) => !a.inline)
+  const cc = list(msg.cc)
+  const bcc = list(msg.bcc)
+  return {
+    key: ++keySeq, to: list(msg.to), cc, bcc, showCc: !!(cc || bcc), subject: msg.subject,
+    html: DOMPurify.sanitize(b.hasHtml ? b.html : esc(msg.text || '').replace(/\n/g, '<br>'), { FORBID_TAGS: ['style', 'img'] }) || '<p><br></p>',
+    inReplyTo, references: references || undefined,
+    forward: parts.length ? { mailbox: m.mailbox, id: m.id, parts } : undefined,
+    replaceDraft: m.id,
+  }
+}
+
+export function openComposer(mode: 'new' | 'reply' | 'replyAll' | 'forward' | 'draft' = 'new') {
   if (composer() && mode === 'new') {
     setMinimized(false)
+    return
+  }
+  if (mode === 'draft') {
+    const draft = fromDraft()
+    if (!draft) return // not a draft, or not open yet: there is nothing to continue
+    setMinimized(false)
+    setComposer(draft)
     return
   }
   const d: Draft = { key: ++keySeq, to: '', cc: '', bcc: '', subject: '', html: `<p><br></p>${signature()}`, showCc: false }
@@ -37,13 +73,13 @@ export function openComposer(mode: 'new' | 'reply' | 'replyAll' | 'forward' = 'n
   if (mode !== 'new' && m && b) {
     const msg = b.message
     const quoted = DOMPurify.sanitize(b.hasHtml ? b.html : esc(msg.text || '').replace(/\n/g, '<br>'), { FORBID_TAGS: ['style', 'img'] })
-    const who = msg.from[0] ? fmt(msg.from[0]) : ''
+    const who = msg.from[0] ? shown(msg.from[0]) : ''
     if (mode === 'forward') {
       // Images shown inside the text are left out with the text's images; files come along.
       const parts = msg.attachments.filter((a) => !a.inline)
       if (parts.length) d.forward = { mailbox: m.mailbox, id: m.id, parts }
       d.subject = /^(fwd?|enc):/i.test(msg.subject) ? msg.subject : `Fwd: ${msg.subject}`
-      d.html = `<p><br></p>${signature()}<p>---------- Mensagem encaminhada ----------<br>De: ${esc(who)}<br>Data: ${esc(fullDate(msg.date))}<br>Assunto: ${esc(msg.subject)}<br>Para: ${esc(msg.to.map(fmt).join(', '))}</p>${quoted}`
+      d.html = `<p><br></p>${signature()}<p>---------- Mensagem encaminhada ----------<br>De: ${esc(who)}<br>Data: ${esc(fullDate(msg.date))}<br>Assunto: ${esc(msg.subject)}<br>Para: ${esc(msg.to.map(shown).join(', '))}</p>${quoted}`
     } else {
       const self = me()?.email.toLowerCase()
       const replyTo = msg.replyTo?.length ? msg.replyTo : msg.from
@@ -140,8 +176,18 @@ export default function Composer() {
     to: split(to()), cc: split(cc()), bcc: split(bcc()), subject: subject(),
     html: editor.innerHTML, inReplyTo: d.inReplyTo || '', references: d.references || '',
     attachments: files().filter((f) => !f.pending).map((f) => f.id),
+    replaceDraft: d.replaceDraft, // left out of the request when there is none
     ...(d.forward && kept().length ? { forward: { mailbox: d.forward.mailbox, id: d.forward.id, parts: kept().map((a) => a.index) } } : {}),
   })
+
+  // The draft this message came from is gone once it is saved again or sent:
+  // the reader must not keep showing it, and the folder has changed.
+  const draftReplaced = () => {
+    const drafts = roleBox('drafts')?.id
+    const open = selected()
+    if (d.replaceDraft && open?.id === d.replaceDraft && open.mailbox === drafts) closeMessage()
+    return view().mailbox === drafts
+  }
 
   // One request at a time: the shortcut and the close button work while the
   // send button is disabled, and a second request would send the message twice
@@ -162,7 +208,7 @@ export default function Composer() {
       setComposer(null)
       toast('Mensagem enviada')
       loadMailboxes()
-      if (view().mailbox === roleBox('sent')?.id) loadMessages()
+      if ((d.replaceDraft && draftReplaced()) || view().mailbox === roleBox('sent')?.id) loadMessages()
     } catch (e) {
       toast((e as Error).message, 'error')
     } finally {
@@ -178,6 +224,7 @@ export default function Composer() {
       setComposer(null)
       toast('Rascunho salvo')
       loadMailboxes()
+      if (draftReplaced()) loadMessages()
     } catch (e) {
       toast((e as Error).message, 'error')
     } finally {
