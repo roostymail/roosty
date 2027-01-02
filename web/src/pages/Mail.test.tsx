@@ -372,7 +372,7 @@ describe('Mail: picking several messages', () => {
     fireEvent.click(box(rows(container)[0]))
     fireEvent.click(box(rows(container)[2]))
     const names = Array.from(bar()!.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'))
-    expect(names).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Marcar como spam', 'Excluir', 'Limpar seleção'])
+    expect(names).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Mover para…', 'Marcar como spam', 'Excluir', 'Limpar seleção'])
     const star = screen.getByRole('button', { name: 'Adicionar aos favoritos' })
     star.focus()
     fireEvent.click(star)
@@ -490,11 +490,38 @@ describe('Mail: picking several messages', () => {
     expect(bar()).toBeNull()
   })
 
+  it('v asks where to move the picked messages, or the open one', async () => {
+    const { srv, container } = await app()
+    fireEvent.click(box(rows(container)[1]))
+    fireEvent.click(box(rows(container)[2]))
+    fireEvent.keyDown(document.body, { key: 'v' })
+    await settle()
+    expect(screen.getByRole('dialog').textContent).toContain('Mover para')
+    fireEvent.click(screen.getByRole('option', { name: 'Projetos' }))
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [2, 1], moveTo: 'Projetos' }])
+    fireEvent.click(rows(container)[0])
+    await settle()
+    fireEvent.keyDown(document.body, { key: 'v' })
+    await settle()
+    fireEvent.click(screen.getByRole('option', { name: 'Arquivo' }))
+    await settle()
+    expect(srv.argsOf('Email/set').at(-1)).toEqual({ mailbox: 'INBOX', ids: [3], moveTo: 'Archive' })
+  })
+
+  it('v does nothing with no message open or picked', async () => {
+    await app()
+    fireEvent.keyDown(document.body, { key: 'v' })
+    await settle()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('the help lists the selection shortcuts', async () => {
     await app()
     fireEvent.keyDown(document.body, { key: '?' })
     const help = screen.getByRole('dialog', { name: 'Atalhos de teclado' }).textContent
     expect(help).toContain('xSelecionar')
+    expect(help).toContain('vMover para')
     expect(help).toContain('Ctrl+ASelecionar todas')
   })
 })

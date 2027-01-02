@@ -34,7 +34,7 @@ const clickText = async (sel, text) => {
   throw new Error(`não achei ${sel} com "${text}"`)
 }
 const step = async (name, fn) => {
-  try { await fn(); console.log('OK  ', name) } catch (e) { failures++; console.log('FAIL', name, '-', e.message); await shot('fail-' + name.replace(/\W+/g, '-')) }
+  try { await fn(); console.log('OK  ', name) } catch (e) { failures++; console.log('FAIL', name, '-', e.message, (e.stack || '').split('\n').find((l) => l.includes('walkthrough.mjs:'))?.trim() || ''); await shot('fail-' + name.replace(/\W+/g, '-')) }
 }
 
 await step('setup: abrir assistente', async () => {
@@ -266,6 +266,46 @@ await step('seleção múltipla e ações em lote', async () => {
   await page.waitForFunction(() => document.body.textContent.includes('2 mensagens movidas para a Lixeira'), { timeout: 5000 })
   if ((await count()) !== 0) throw new Error('a seleção ficou depois de excluir')
   await shot('18j-excluidas-em-lote')
+})
+await step('mover para uma pasta, existente e nova', async () => {
+  await clickText('.nav-item', 'Entrada'); await wait(1200)
+  const rowWith = async (text) => {
+    for (const r of await page.$$('.row')) if ((await r.evaluate((e) => e.textContent)).includes(text)) return r
+    throw new Error('não achei a mensagem: ' + text)
+  }
+  const options = () => page.$$eval('.picker-option', (l) => l.map((e) => e.textContent))
+  const inFolder = async (folder, text) => {
+    await clickText('.nav-item', folder); await wait(1200)
+    await rowWith(text)
+    await clickText('.nav-item', 'Entrada'); await wait(1200)
+  }
+  let total = await page.$$eval('.row', (r) => r.length)
+  // pelo menu, com o teclado: busca sem acento nem maiúscula, Enter escolhe
+  await (await rowWith('Teste de Seguranca')).click({ button: 'right' })
+  await page.waitForSelector('.ctx-menu')
+  await clickText('.ctx-item', 'Mover para')
+  await page.waitForSelector('.picker [role="combobox"]')
+  const all = await options()
+  if (all.includes('Entrada') || !all.includes('Clientes')) throw new Error('pastas oferecidas: ' + all.join(', '))
+  await shot('18k-mover-para')
+  await page.keyboard.type('CLIEN')
+  if ((await options()).join('|') !== 'Clientes|Criar a pasta “CLIEN”') throw new Error('filtro: ' + (await options()).join('|'))
+  await page.keyboard.press('Enter')
+  await page.waitForFunction((n) => document.querySelectorAll('.row').length === n - 1, { timeout: 5000 }, total)
+  await page.waitForFunction(() => document.body.textContent.includes('Movida para Clientes'), { timeout: 5000 })
+  await inFolder('Clientes', 'Teste de Seguranca')
+  // atalho v com uma mensagem aberta, criando a pasta na hora
+  total = await page.$$eval('.row', (r) => r.length)
+  await (await rowWith('aviso@')).click(); await wait(1000)
+  await page.keyboard.press('v')
+  await page.waitForSelector('.picker [role="combobox"]')
+  await page.keyboard.type('Suspeitas')
+  if ((await options()).join('|') !== 'Criar a pasta “Suspeitas”') throw new Error('oferta de criar: ' + (await options()).join('|'))
+  await shot('18l-mover-criando-pasta')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction((n) => document.querySelectorAll('.row').length === n - 1, { timeout: 8000 }, total)
+  await page.waitForFunction(() => document.body.textContent.includes('Movida para Suspeitas'), { timeout: 5000 })
+  await inFolder('Suspeitas', 'aviso@')
 })
 await step('configurações: temas', async () => {
   await page.click('.account'); await wait(200)

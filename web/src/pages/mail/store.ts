@@ -198,12 +198,12 @@ function dropFromList(gone: Summary[]) {
   else closeMessage()
 }
 
-/** Moves messages to the folder of a role, or deletes them with the role "destroy". */
-export async function moveMany(list: Summary[], role: string, label: string) {
+/** Moves messages to a folder, or to the folder of a role, or deletes them with the role "destroy". */
+export async function moveMany(list: Summary[], to: string | { mailbox: string }, label: string) {
   if (!list.length) return
   dropFromList(list)
   try {
-    await setMany(list, role === 'destroy' ? { destroy: true } : { moveToRole: role })
+    await setMany(list, typeof to !== 'string' ? { moveTo: to.mailbox } : to === 'destroy' ? { destroy: true } : { moveToRole: to })
     toast(label)
     loadMailboxes()
   } catch (e) {

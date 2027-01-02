@@ -7,7 +7,7 @@ import { THEMES } from '../lib/theme'
 import Icon from '../components/Icon'
 import { askText, dialogOpen } from '../components/Dialog'
 import { openMenu } from '../components/Menu'
-import { archive, batchBar, deleteMessages, markJunk, menuTitle, messageMenu } from './mail/actions'
+import { archive, batchBar, deleteMessages, folderNameProblem, markJunk, menuTitle, messageMenu, moveToFolder } from './mail/actions'
 import { Brand } from '../components/Logo'
 import Reader from './mail/Reader'
 import Composer, { composer, openComposer } from './mail/Composer'
@@ -84,12 +84,6 @@ function TopBar() {
       </div>
     </header>
   )
-}
-
-/** What is wrong with a folder name, in words for the user. The server checks again. */
-function folderNameProblem(name: string) {
-  if (name.length > 100) return 'O nome pode ter no máximo 100 caracteres.'
-  if (/[\u0000-\u001f\u007f]/.test(name)) return 'O nome tem caracteres que não podem ser usados.'
 }
 
 function Sidebar() {
@@ -275,7 +269,7 @@ function MessageList() {
 
 const SHORTCUTS: [string, string][] = [
   ['j / k', 'Próxima / anterior'], ['Enter', 'Abrir'], ['u', 'Voltar para a lista'], ['c', 'Escrever'], ['r', 'Responder'],
-  ['a', 'Responder a todos'], ['f', 'Encaminhar'], ['e', 'Arquivar'], ['#', 'Excluir'], ['!', 'Spam'], ['s', 'Favorito'], ['x', 'Selecionar'], ['Ctrl+A', 'Selecionar todas'], ['Shift+I', 'Marcar como lida'], ['Shift+U', 'Marcar como não lida'], ['Shift+F10', 'Ações da mensagem'], ['/', 'Buscar'], ['?', 'Atalhos'],
+  ['a', 'Responder a todos'], ['f', 'Encaminhar'], ['e', 'Arquivar'], ['#', 'Excluir'], ['!', 'Spam'], ['s', 'Favorito'], ['v', 'Mover para'], ['x', 'Selecionar'], ['Ctrl+A', 'Selecionar todas'], ['Shift+I', 'Marcar como lida'], ['Shift+U', 'Marcar como não lida'], ['Shift+F10', 'Ações da mensagem'], ['/', 'Buscar'], ['?', 'Atalhos'],
 ]
 
 export default function MailApp() {
@@ -333,7 +327,7 @@ export default function MailApp() {
       x: () => focused && togglePick(focused),
       I: () => setFlagMany(some, 'seen', true), U: () => setFlagMany(some, 'seen', false),
       r: () => m && openComposer('reply'), a: () => m && openComposer('replyAll'), f: () => m && openComposer('forward'),
-      e: () => archive(some), '#': () => deleteMessages(some),
+      e: () => archive(some), '#': () => deleteMessages(some), v: () => moveToFolder(some),
       '!': () => markJunk(some), s: () => setFlagMany(some, 'flagged', !some.every((x) => x.flagged)),
     }
     const fn = actions[e.key]

@@ -1,8 +1,9 @@
-import { askConfirm } from '../../components/Dialog'
+import { askChoice, askConfirm } from '../../components/Dialog'
 import type { MenuEntry, MenuItem } from '../../components/Menu'
-import type { Summary } from '../../lib/api'
+import { batch, type Summary } from '../../lib/api'
+import { toast } from '../../lib/state'
 import { openComposer } from './Composer'
-import { body, mailboxes, moveMany, openMessage, selected, setFlagMany } from './store'
+import { body, loadMailboxes, mailboxes, moveMany, openMessage, ROLE_ICON, ROLE_LABEL, selected, setFlagMany } from './store'
 
 // What can be done with messages, one or several, and the menu that offers
 // it. The rules by folder are in section 6 of the backlog: each folder shows
@@ -32,6 +33,43 @@ export async function deleteMessages(list: Summary[]) {
 }
 export const deleteMessage = (m: Summary) => deleteMessages([m])
 
+/** What is wrong with a folder name, in words for the user. The server checks again. */
+export function folderNameProblem(name: string) {
+  if (name.length > 100) return 'O nome pode ter no máximo 100 caracteres.'
+  if (/[\u0000-\u001f\u007f]/.test(name)) return 'O nome tem caracteres que não podem ser usados.'
+}
+
+/** Asks for a folder, which can be a new one, and moves the messages there. */
+export async function moveToFolder(list: Summary[]) {
+  if (!list.length) return
+  const name = (b: { name: string; role?: string }) => (b.role && ROLE_LABEL[b.role]) || b.name
+  const answer = await askChoice({
+    title: 'Mover para', label: 'Buscar pasta', placeholder: 'Nome da pasta',
+    options: mailboxes()
+      .filter((b) => b.id !== list[0].mailbox && b.role !== 'drafts')
+      .map((b) => ({ id: b.id, label: name(b), icon: (b.role && ROLE_ICON[b.role]) || 'folder' })),
+    empty: 'Nenhuma pasta com esse nome.',
+    create: (text) => `Criar a pasta “${text}”`,
+  })
+  if (!answer) return
+  let dest = 'id' in answer ? mailboxes().find((b) => b.id === answer.id) : undefined
+  if ('create' in answer) {
+    const problem = folderNameProblem(answer.create)
+    if (problem) return toast(problem, 'error')
+    try {
+      await batch([['Mailbox/create', { name: answer.create }, 'c']])
+    } catch (e) {
+      return toast((e as Error).message, 'error')
+    }
+    // The server decides the id of the new folder (some put a prefix on it), so it is read back.
+    await loadMailboxes()
+    dest = mailboxes().find((b) => !b.role && b.name === answer.create)
+    if (!dest) return toast('A pasta foi criada, mas não apareceu na lista. Atualize e tente mover de novo.', 'error')
+  }
+  if (!dest) return
+  await moveMany(list, { mailbox: dest.id }, said(list.length, `Movida para ${name(dest)}`, `movidas para ${name(dest)}`))
+}
+
 /** Opens the message if it is not the one on screen, then the composer about it. */
 async function compose(m: Summary, mode: 'reply' | 'replyAll' | 'forward') {
   const open = () => selected()?.id === m.id && selected()?.mailbox === m.mailbox && !!body()
@@ -51,13 +89,16 @@ function groups(list: Summary[]): MenuItem[][] {
   const anyUnread = list.some((x) => x.unread)
   const allFlagged = list.every((x) => x.flagged)
   const organize: MenuItem[] = []
+  const move: MenuItem = { id: 'move', label: 'Mover para…', icon: 'folder', shortcut: 'v', run: () => moveToFolder(list) }
   if (role === 'trash') {
     organize.push({ id: 'restore', label: 'Restaurar', icon: 'inbox', run: () => toInbox(list) })
+    organize.push(move)
     organize.push({ id: 'destroy', label: 'Excluir definitivamente', icon: 'trash', danger: true, run: () => deleteMessages(list) })
   } else {
     if (role !== 'archive' && role !== 'drafts' && role !== 'junk') {
       organize.push({ id: 'archive', label: 'Arquivar', icon: 'archive', shortcut: 'e', run: () => archive(list) })
     }
+    if (role !== 'drafts') organize.push(move)
     if (role === 'junk') organize.push({ id: 'not-junk', label: 'Não é spam', icon: 'inbox', run: () => toInbox(list) })
     else if (role !== 'sent' && role !== 'drafts') {
       organize.push({ id: 'junk', label: 'Marcar como spam', icon: 'alert', shortcut: '!', run: () => markJunk(list) })
