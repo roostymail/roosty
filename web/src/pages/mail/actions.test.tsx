@@ -5,9 +5,9 @@ import type { MenuEntry, MenuItem } from '../../components/Menu'
 import { setMe, setToasts, toasts } from '../../lib/state'
 import { allBoxes, bodyOf, summary } from '../../test/data'
 import { fakeServer, settle, type FakeServer } from '../../test/server'
-import { messageMenu } from './actions'
+import { batchBar, messageMenu, menuTitle } from './actions'
 import { composer, setComposer } from './Composer'
-import { messages, selected, setBody, setMailboxes, setMessages, setSelected, setTotal, setView } from './store'
+import { clearPicked, messages, selected, setBody, setMailboxes, setMessages, setSelected, setTotal, setView } from './store'
 
 const labels = (entries: MenuEntry[]) => entries.map((e) => (e === 'separator' ? '—' : e.label))
 const pick = (entries: MenuEntry[], label: string) => {
@@ -27,6 +27,7 @@ beforeEach(() => {
   setBody(null)
   setComposer(null)
   setToasts([])
+  clearPicked()
   setMe({ email: 'marina@roosty.test', prefs: {} })
   window.innerWidth = 1280
   srv = fakeServer({
@@ -161,5 +162,104 @@ describe('messageMenu: what each action does', () => {
     expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'Trash', ids: [7], destroy: true }])
     expect(messages()).toHaveLength(0)
     expect(toasts().map((t) => t.text)).toEqual(['Mensagem excluída para sempre'])
+  })
+})
+
+describe('messageMenu: several messages', () => {
+  const three = (box = 'INBOX', patch = {}) => [summary(8, { mailbox: box, ...patch }), summary(7, { mailbox: box, unread: false, ...patch }), summary(6, { mailbox: box, ...patch })]
+  const run = async (list: ReturnType<typeof three>, label: string) => {
+    pick(messageMenu(list), label).run!()
+    await settle()
+  }
+
+  it('a list of one is the menu of that message', () => {
+    expect(messageMenu([inBox('Sent')])).toEqual(messageMenu(inBox('Sent')).map((e) => (e === 'separator' ? e : expect.objectContaining({ id: e.id, label: e.label }))))
+  })
+
+  it('the title says how many', () => {
+    expect(menuTitle(three())).toBe('3 mensagens')
+    expect(menuTitle([inBox('INBOX')])).toBeUndefined()
+  })
+
+  it('what works on one message only is shown, but turned off and explained', () => {
+    const m = messageMenu(three())
+    expect(labels(m)).toEqual([
+      'Abrir', '—', 'Responder', 'Responder a todos', 'Encaminhar', '—',
+      'Marcar como lidas', 'Adicionar aos favoritos', '—', 'Arquivar', 'Marcar como spam', 'Excluir',
+    ])
+    for (const l of ['Abrir', 'Responder', 'Responder a todos', 'Encaminhar']) {
+      expect(pick(m, l), l).toMatchObject({ disabled: true, hint: 'Só com uma mensagem selecionada' })
+    }
+    for (const l of ['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Marcar como spam', 'Excluir']) {
+      expect(pick(m, l).disabled, l).toBeFalsy()
+    }
+  })
+
+  it('marks as read while any is unread, and as unread when all are read', async () => {
+    const list = three()
+    setMessages(list)
+    await run(list, 'Marcar como lidas')
+    expect(messages().map((m) => m.unread)).toEqual([false, false, false])
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [8, 7, 6], seen: true }])
+    expect(labels(messageMenu(messages()))).toContain('Marcar como não lidas')
+    await run(messages(), 'Marcar como não lidas')
+    expect(messages().map((m) => m.unread)).toEqual([true, true, true])
+  })
+
+  it('adds to the favorites while any is not one, and removes when all are', async () => {
+    const list = [summary(8, { flagged: true }), summary(7)]
+    setMessages(list)
+    await run(list, 'Adicionar aos favoritos')
+    expect(messages().map((m) => m.flagged)).toEqual([true, true])
+    await run(messages(), 'Remover dos favoritos')
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [8, 7], flagged: true }, { mailbox: 'INBOX', ids: [8, 7], flagged: false }])
+  })
+
+  it.each([
+    ['Arquivar', 'INBOX', { moveToRole: 'archive' }, '3 mensagens arquivadas'],
+    ['Marcar como spam', 'INBOX', { moveToRole: 'junk' }, '3 mensagens movidas para Spam'],
+    ['Excluir', 'INBOX', { destroy: true }, '3 mensagens movidas para a Lixeira'],
+    ['Não é spam', 'Junk', { moveToRole: 'inbox' }, '3 mensagens movidas para a Entrada'],
+    ['Restaurar', 'Trash', { moveToRole: 'inbox' }, '3 mensagens movidas para a Entrada'],
+  ])('%s takes all of them away with one change and one notice', async (label, box, args, said) => {
+    const list = three(box)
+    setMessages([...list, summary(5, { mailbox: box })])
+    await run(list, label)
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: box, ids: [8, 7, 6], ...args }])
+    expect(messages().map((m) => m.id)).toEqual([5])
+    expect(toasts().map((t) => t.text)).toEqual([said])
+  })
+
+  it('Excluir definitivamente says how many will be gone, and waits for the yes', async () => {
+    const list = three('Trash')
+    setMessages(list)
+    render(() => <Dialogs />)
+    await run(list, 'Excluir definitivamente')
+    const q = screen.getByRole('dialog')
+    expect(q.textContent).toContain('3 mensagens serão apagadas para sempre. Não dá para desfazer.')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([])
+    await run(list, 'Excluir definitivamente')
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }))
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'Trash', ids: [8, 7, 6], destroy: true }])
+    expect(toasts().map((t) => t.text)).toEqual(['3 mensagens excluídas para sempre'])
+  })
+})
+
+describe('batchBar', () => {
+  const names = (box: string, patch = {}) => batchBar([summary(8, { mailbox: box, ...patch }), summary(7, { mailbox: box, ...patch })]).map((e) => e.label)
+
+  it('offers what can be done to several messages, by folder, and nothing that is turned off', () => {
+    expect(names('INBOX')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Marcar como spam', 'Excluir'])
+    expect(names('INBOX', { unread: false, flagged: true })).toEqual(['Marcar como não lidas', 'Remover dos favoritos', 'Arquivar', 'Marcar como spam', 'Excluir'])
+    expect(names('Sent')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Excluir'])
+    expect(names('Junk')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Não é spam', 'Excluir'])
+    expect(names('Trash')).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Restaurar', 'Excluir definitivamente'])
+  })
+
+  it('works for one message too', () => {
+    expect(batchBar([summary(8, { unread: false })]).map((e) => e.label)).toEqual(['Marcar como não lida', 'Adicionar aos favoritos', 'Arquivar', 'Marcar como spam', 'Excluir'])
   })
 })

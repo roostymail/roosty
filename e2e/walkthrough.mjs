@@ -224,6 +224,49 @@ await step('menu de contexto da mensagem', async () => {
   await page.waitForFunction((n) => document.querySelectorAll('.row').length === n - 1, { timeout: 5000 }, n)
   await wait(300); await shot('18g-arquivada-pelo-menu')
 })
+await step('seleção múltipla e ações em lote', async () => {
+  await clickText('.nav-item', 'Entrada'); await wait(1200)
+  const rowWith = async (text) => {
+    for (const r of await page.$$('.row')) if ((await r.evaluate((e) => e.textContent)).includes(text)) return r
+    throw new Error('não achei a mensagem: ' + text)
+  }
+  const count = () => page.$$eval('.row.picked', (l) => l.length)
+  const barText = () => page.$eval('.list-head', (e) => e.textContent)
+  const total = await page.$$eval('.row', (r) => r.length)
+  // caixa de seleção aparece ao passar o mouse; marcar não abre a mensagem
+  const news = await rowWith('Roosty Newsletter')
+  await news.hover()
+  await (await news.$('input.pick')).click()
+  if ((await count()) !== 1 || !(await barText()).includes('1 selecionada')) throw new Error('a caixa não selecionou a mensagem')
+  if (await page.$('.reader .subject')) throw new Error('selecionar abriu a mensagem')
+  // ⌘/Ctrl+clique soma, Shift+clique pega o intervalo
+  await page.keyboard.down('Meta'); await (await rowWith('Dokploy')).click(); await page.keyboard.up('Meta')
+  if ((await count()) !== 2) throw new Error('⌘+clique não somou à seleção')
+  await shot('18h-selecao')
+  await page.keyboard.down('Shift'); await (await rowWith('MXroute')).click(); await page.keyboard.up('Shift')
+  if ((await count()) < 3) throw new Error('Shift+clique não pegou o intervalo')
+  // Esc solta tudo; Ctrl+A pega todas
+  await page.keyboard.press('Escape')
+  if ((await count()) !== 0) throw new Error('Esc não limpou a seleção')
+  await page.keyboard.down('Control'); await page.keyboard.press('a'); await page.keyboard.up('Control')
+  if ((await count()) !== total || !(await barText()).includes(total + ' selecionadas')) throw new Error('Ctrl+A não selecionou todas')
+  await page.click('[aria-label="Limpar seleção"]')
+  // menu de contexto dentro da seleção vale para todas
+  await (await (await rowWith('Roosty Newsletter')).$('input.pick')).click()
+  await page.keyboard.down('Meta'); await (await rowWith('Financeiro Exemplo')).click(); await page.keyboard.up('Meta')
+  await (await rowWith('Financeiro Exemplo')).click({ button: 'right' })
+  await page.waitForSelector('.ctx-menu')
+  const title = await page.$eval('.ctx-title', (e) => e.textContent)
+  if (title !== '2 mensagens') throw new Error('título do menu em lote: ' + title)
+  await wait(150); await shot('18i-menu-em-lote')
+  await page.keyboard.press('Escape')
+  // a barra age nas duas de uma vez
+  await page.click('.list-head [aria-label="Excluir"]')
+  await page.waitForFunction((n) => document.querySelectorAll('.row').length === n - 2, { timeout: 5000 }, total)
+  await page.waitForFunction(() => document.body.textContent.includes('2 mensagens movidas para a Lixeira'), { timeout: 5000 })
+  if ((await count()) !== 0) throw new Error('a seleção ficou depois de excluir')
+  await shot('18j-excluidas-em-lote')
+})
 await step('configurações: temas', async () => {
   await page.click('.account'); await wait(200)
   await clickText('.menu-item', 'Configurações'); await wait(500)

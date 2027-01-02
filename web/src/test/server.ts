@@ -9,6 +9,8 @@ export interface Call { method: string; args: Args }
 export interface FakeServer {
   /** API method calls, in the order they arrived. */
   calls: Call[]
+  /** How many requests carried those calls: one request can carry several. */
+  batches: number
   /** Other requests, as "PUT /api/prefs", with their JSON body. */
   requests: { route: string; body: any }[]
   /** Sets or replaces the answer of an API method. Throw to answer with a method error. */
@@ -28,6 +30,7 @@ export function fakeServer(handlers: Record<string, Handler> = {}): FakeServer {
   const routes = new Map<string, (body: any) => { status?: number; body?: unknown }>()
   const srv: FakeServer = {
     calls: [],
+    batches: 0,
     requests: [],
     on: (m, h) => void methods.set(m, h),
     route: (r, a) => void routes.set(r, a),
@@ -44,6 +47,7 @@ export function fakeServer(handlers: Record<string, Handler> = {}): FakeServer {
       return json(a.status ?? 200, a.body ?? {})
     }
     // Like the real server: "#key" takes its value from an earlier result.
+    srv.batches++
     const byTag: Record<string, any> = {}
     const results = (body.calls as [string, Args, string][]).map(([method, raw, tag]) => {
       const args: Args = {}

@@ -177,6 +177,20 @@ textarea.mono { font-family: ui-monospace, monospace; font-size: 13px; }
 .row.unread .row-date { color: var(--accent); font-weight: 600; }
 .row .star { opacity: 0; color: var(--muted); }
 .row:hover .star, .row .star.on { opacity: 1; }
+.row.picked { background: var(--accent-soft); }
+/* the checkbox of a message sits over its avatar: it shows on hover, with the focus, and while anything is picked */
+.pick { appearance: none; width: 18px; height: 18px; margin: 0; flex: none; border: 1.5px solid var(--muted); border-radius: 5px; background: var(--list); cursor: pointer; display: grid; place-items: center; }
+.pick:checked, .pick:indeterminate { background: var(--accent); border-color: var(--accent); }
+.pick:checked::after { content: ''; width: 9px; height: 5px; border: solid var(--on-accent); border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg); }
+.pick:indeterminate::after { content: ''; width: 8px; height: 2px; background: var(--on-accent); }
+.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pick-slot { position: relative; flex: none; display: grid; place-items: center; align-self: flex-start; }
+.pick-slot .pick { position: absolute; opacity: 0; }
+.pick-slot::before { content: ''; position: absolute; inset: -6px; } /* a bigger target for fingers */
+.row:hover .pick-slot .pick, .pick-slot .pick:focus-visible, .pick-slot .pick:checked, .rows:has(.pick:checked) .pick-slot .pick { opacity: 1; }
+.row:hover .pick-slot .avatar, .pick-slot:has(.pick:focus-visible) .avatar, .rows:has(.pick:checked) .pick-slot .avatar { visibility: hidden; }
+.pick-count { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.icon-btn.danger { color: var(--danger); }
 .row .more { opacity: 0; color: var(--muted); }
 .row:hover .more, .row:focus-within .more { opacity: 1; }
 :root[data-density='compact'] .row .avatar { width: 28px; height: 28px; font-size: 11px; }

@@ -7,7 +7,7 @@ import { bodyOf, boxes, summary } from '../test/data'
 import { fakeServer, settle, type FakeServer } from '../test/server'
 import MailApp from './Mail'
 import { setComposer } from './mail/Composer'
-import { selected, setBody, setDrawer, setMailboxes, setMessages, setScreen, setSelected, setTotal, setView } from './mail/store'
+import { clearPicked, picked, selected, setBody, setDrawer, setMailboxes, setMessages, setScreen, setSelected, setTotal, setView } from './mail/store'
 
 class EventSourceStub {
   addEventListener() {}
@@ -54,6 +54,7 @@ beforeEach(() => {
   setScreen('mail')
   setDrawer(false)
   setToasts([])
+  clearPicked()
   window.innerWidth = 1280
 })
 
@@ -273,5 +274,227 @@ describe('Mail: deleting', () => {
     await settle()
     expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [3], destroy: true }])
     expect(said()).toEqual([['Movida para a Lixeira', 'info']])
+  })
+})
+
+describe('Mail: picking several messages', () => {
+  const rows = (c: HTMLElement) => Array.from(c.querySelectorAll('.row')) as HTMLElement[]
+  const box = (row: HTMLElement) => row.querySelector('input[type=checkbox]') as HTMLInputElement
+  const got = () => [...picked()].sort((a, b) => b - a)
+  const all = () => screen.getByLabelText('Selecionar todas') as HTMLInputElement
+  const bar = () => screen.queryByRole('toolbar', { name: 'Ações para as mensagens selecionadas' })
+
+  it('every message has a checkbox that picks it without opening it', async () => {
+    const { container } = await app()
+    const row = rows(container)[1]
+    expect(box(row).getAttribute('aria-label')).toBe('Selecionar: Assunto 2')
+    expect(bar()).toBeNull()
+    fireEvent.click(box(row))
+    await settle()
+    expect(got()).toEqual([2])
+    expect(selected()).toBeNull()
+    expect(box(row).checked).toBe(true)
+    expect(row.classList.contains('picked')).toBe(true)
+    expect(row.getAttribute('aria-selected')).toBe('true')
+    expect(rows(container)[0].getAttribute('aria-selected')).toBe('false')
+    expect(container.querySelector('[role=listbox]')!.getAttribute('aria-multiselectable')).toBe('true')
+    expect(bar()!.textContent).toContain('1 selecionada')
+    fireEvent.click(box(row))
+    expect(got()).toEqual([])
+    expect(bar()).toBeNull()
+  })
+
+  it('Ctrl+click and ⌘+click add and remove, Shift+click takes the range, and none of them opens a message', async () => {
+    const { srv, container } = await app()
+    const [a, b, c] = rows(container)
+    fireEvent.click(a, { ctrlKey: true })
+    fireEvent.click(c, { metaKey: true })
+    expect(got()).toEqual([3, 1])
+    fireEvent.click(c, { ctrlKey: true })
+    expect(got()).toEqual([3])
+    fireEvent.click(a, { metaKey: true })
+    fireEvent.click(a, { metaKey: true })
+    fireEvent.click(c, { shiftKey: true })
+    expect(got()).toEqual([3, 2, 1])
+    expect(bar()!.textContent).toContain('3 selecionadas')
+    await settle()
+    expect(selected()).toBeNull()
+    expect(srv.argsOf('Email/body')).toEqual([])
+    expect(b.classList.contains('picked')).toBe(true)
+  })
+
+  it('Shift+click on a checkbox takes the range too', async () => {
+    const { container } = await app()
+    const [a, , c] = rows(container)
+    fireEvent.click(box(a))
+    fireEvent.click(box(c), { shiftKey: true })
+    expect(got()).toEqual([3, 2, 1])
+  })
+
+  it('a plain click opens the message and lets the selection go', async () => {
+    const { container } = await app()
+    const [a, b] = rows(container)
+    fireEvent.click(box(a))
+    fireEvent.click(b)
+    await settle()
+    expect(selected()?.id).toBe(2)
+    expect(got()).toEqual([])
+  })
+
+  it('"select all" takes every message, shows a partial state, and lets go of all', async () => {
+    const { container } = await app()
+    expect(all().checked).toBe(false)
+    fireEvent.click(box(rows(container)[0]))
+    expect([all().checked, all().indeterminate]).toEqual([false, true])
+    const el = all()
+    el.focus()
+    fireEvent.click(el)
+    expect(got()).toEqual([3, 2, 1])
+    expect([all().checked, all().indeterminate]).toEqual([true, false])
+    fireEvent.click(all())
+    expect(all()).toBe(el) // the same checkbox with and without a selection, so it keeps the focus
+    expect(document.activeElement).toBe(el)
+    fireEvent.click(all())
+    fireEvent.click(all())
+    expect(got()).toEqual([])
+    expect([all().checked, all().indeterminate]).toEqual([false, false])
+  })
+
+  it('there is nothing to select in an empty folder', async () => {
+    await app()
+    setMessages([])
+    setTotal(0)
+    expect(screen.queryByLabelText('Selecionar todas')).toBeNull()
+  })
+
+  it('the bar acts on all the picked messages at once', async () => {
+    const { srv, container } = await app()
+    fireEvent.click(box(rows(container)[0]))
+    fireEvent.click(box(rows(container)[2]))
+    const names = Array.from(bar()!.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'))
+    expect(names).toEqual(['Marcar como lidas', 'Adicionar aos favoritos', 'Arquivar', 'Marcar como spam', 'Excluir', 'Limpar seleção'])
+    const star = screen.getByRole('button', { name: 'Adicionar aos favoritos' })
+    star.focus()
+    fireEvent.click(star)
+    await settle()
+    expect(got()).toEqual([3, 1]) // marking keeps them picked, for the next action
+    expect(screen.getByRole('button', { name: 'Remover dos favoritos' })).toBe(star)
+    expect(document.activeElement).toBe(star)
+    fireEvent.click(screen.getByRole('button', { name: 'Arquivar' }))
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([
+      { mailbox: 'INBOX', ids: [3, 1], flagged: true },
+      { mailbox: 'INBOX', ids: [3, 1], moveToRole: 'archive' },
+    ])
+    expect(rows(container)).toHaveLength(1)
+    expect(bar()).toBeNull()
+    expect(said()).toEqual([['2 mensagens arquivadas', 'info']])
+  })
+
+  it('"clear selection" and Escape let go of everything', async () => {
+    const { container } = await app()
+    fireEvent.click(all())
+    fireEvent.click(screen.getByRole('button', { name: 'Limpar seleção' }))
+    expect(got()).toEqual([])
+    fireEvent.click(all())
+    fireEvent.keyDown(rows(container)[0], { key: 'Escape' })
+    expect(got()).toEqual([])
+  })
+
+  it('x picks the message that has the focus, or the open one', async () => {
+    const { container } = await app()
+    const [a, b] = rows(container)
+    b.focus()
+    fireEvent.keyDown(b, { key: 'x' })
+    expect(got()).toEqual([2])
+    fireEvent.keyDown(b, { key: 'x' })
+    expect(got()).toEqual([])
+    fireEvent.click(a)
+    await settle()
+    fireEvent.keyDown(document.body, { key: 'x' })
+    expect(got()).toEqual([3])
+  })
+
+  it('Ctrl+A and ⌘+A take all the messages, but not while typing', async () => {
+    await app()
+    const search = document.getElementById('search') as HTMLInputElement
+    const typing = new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true })
+    search.dispatchEvent(typing)
+    expect(got()).toEqual([])
+    expect(typing.defaultPrevented).toBe(false)
+    const ev = new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true, cancelable: true })
+    document.body.dispatchEvent(ev)
+    expect(got()).toEqual([3, 2, 1])
+    expect(ev.defaultPrevented).toBe(true) // not the "select all the text" of the browser
+    clearPicked()
+    fireEvent.keyDown(document.body, { key: 'a', ctrlKey: true })
+    expect(got()).toEqual([3, 2, 1])
+  })
+
+  it.each([
+    ['e', { moveToRole: 'archive' }],
+    ['#', { destroy: true }],
+    ['s', { flagged: true }],
+    ['I', { seen: true }],
+  ])('the %s shortcut acts on the picked messages, not on the open one', async (key, change) => {
+    const { srv, container } = await app()
+    fireEvent.click(rows(container)[0])
+    await settle()
+    fireEvent.click(box(rows(container)[1]))
+    fireEvent.click(box(rows(container)[2]))
+    fireEvent.keyDown(document.body, { key, shiftKey: key === 'I' })
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [2, 1], ...change }])
+  })
+
+  it('Shift+I and Shift+U mark the open message as read and unread', async () => {
+    const { srv, container } = await app()
+    fireEvent.click(rows(container)[0])
+    await settle()
+    fireEvent.keyDown(document.body, { key: 'U', shiftKey: true })
+    fireEvent.keyDown(document.body, { key: 'I', shiftKey: true })
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [3], seen: false }, { mailbox: 'INBOX', ids: [3], seen: true }])
+  })
+
+  it('the right button inside the selection opens a menu about all of it', async () => {
+    const { srv, container } = await app()
+    fireEvent.click(box(rows(container)[0]))
+    fireEvent.click(box(rows(container)[1]))
+    fireEvent.contextMenu(rows(container)[1])
+    const menu = screen.getByRole('menu')
+    expect(menu.querySelector('.ctx-title')!.textContent).toBe('2 mensagens')
+    expect(screen.getByRole('menuitem', { name: 'Responder' }).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Excluir' }))
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [3, 2], destroy: true }])
+    expect(said()).toEqual([['2 mensagens movidas para a Lixeira', 'info']])
+  })
+
+  it('the right button outside the selection moves the selection to that message', async () => {
+    const { srv, container } = await app()
+    fireEvent.click(box(rows(container)[0]))
+    fireEvent.click(box(rows(container)[1]))
+    fireEvent.contextMenu(rows(container)[2])
+    expect(got()).toEqual([1])
+    expect(screen.getByRole('menu').querySelector('.ctx-title')).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Arquivar' }))
+    await settle()
+    expect(srv.argsOf('Email/set')).toEqual([{ mailbox: 'INBOX', ids: [1], moveToRole: 'archive' }])
+  })
+
+  it('the right button with nothing picked does not start a selection', async () => {
+    const { container } = await app()
+    fireEvent.contextMenu(rows(container)[1])
+    expect(got()).toEqual([])
+    expect(bar()).toBeNull()
+  })
+
+  it('the help lists the selection shortcuts', async () => {
+    await app()
+    fireEvent.keyDown(document.body, { key: '?' })
+    const help = screen.getByRole('dialog', { name: 'Atalhos de teclado' }).textContent
+    expect(help).toContain('xSelecionar')
+    expect(help).toContain('Ctrl+ASelecionar todas')
   })
 })

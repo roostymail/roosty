@@ -1,4 +1,4 @@
-import { createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, createMemo, createResource, createSignal, For, Index, onCleanup, onMount, Show } from 'solid-js'
 import { senderLabel } from '../lib/sender'
 import { api, batch, setUnauthorizedHandler, Summary } from '../lib/api'
 import { navigate } from '../lib/router'
@@ -7,14 +7,14 @@ import { THEMES } from '../lib/theme'
 import Icon from '../components/Icon'
 import { askText, dialogOpen } from '../components/Dialog'
 import { openMenu } from '../components/Menu'
-import { deleteMessage, messageMenu } from './mail/actions'
+import { archive, batchBar, deleteMessages, markJunk, menuTitle, messageMenu } from './mail/actions'
 import { Brand } from '../components/Logo'
 import Reader from './mail/Reader'
 import Composer, { composer, openComposer } from './mail/Composer'
 import Settings from './mail/Settings'
 import {
-  closeMessage, drawer, loadMailboxes, loadMessages, loading, mailboxes, messages, moveTo, openMessage, openView,
-  ROLE_ICON, ROLE_LABEL, roleBox, screen, selected, setDrawer, setFlag, setScreen, total, view,
+  clearPicked, closeMessage, drawer, loadMailboxes, loadMessages, loading, mailboxes, messages, openMessage, openView, pickAll, picked,
+  pickedMessages, pickOnly, pickRange, ROLE_ICON, ROLE_LABEL, roleBox, screen, selected, setDrawer, setFlag, setFlagMany, setScreen, togglePick, total, view,
 } from './mail/store'
 
 function TopBar() {
@@ -168,7 +168,20 @@ function Row(props: { id: number; byId: () => Map<number, Summary> }) {
     const a = sentBox ? m().to[0] : m().from[0]
     return (sentBox ? 'Para: ' : '') + senderLabel(a)
   }
-  const menu = (at: { x: number; y: number } | HTMLElement) => openMenu({ at, label: 'Ações da mensagem', entries: messageMenu(m()) })
+  const isPicked = () => picked().has(props.id)
+  // The menu is about the whole selection when this message is part of it. Asked
+  // for outside the selection, the selection moves here; with none, none starts.
+  const menu = (at: { x: number; y: number } | HTMLElement) => {
+    if (picked().size && !isPicked()) pickOnly(props.id)
+    const about = isPicked() ? pickedMessages() : [m()]
+    openMenu({ at, label: 'Ações da mensagem', title: menuTitle(about), entries: messageMenu(about) })
+  }
+  const pick = (e: MouseEvent) => (e.shiftKey ? pickRange(props.id) : togglePick(props.id))
+  const onClick = (e: MouseEvent) => {
+    if (e.shiftKey || e.ctrlKey || e.metaKey) return pick(e)
+    clearPicked()
+    openMessage(m())
+  }
   const onKey = (e: KeyboardEvent & { currentTarget: HTMLElement }) => {
     if (e.target !== e.currentTarget) return // a key on a button inside the row belongs to the button
     if (e.key === 'Enter') openMessage(m())
@@ -178,10 +191,15 @@ function Row(props: { id: number; byId: () => Map<number, Summary> }) {
     }
   }
   return (
-    <div class="row" classList={{ unread: m().unread, selected: selected()?.id === m().id }} role="option" aria-selected={selected()?.id === m().id}
-      tabIndex={0} onClick={() => openMessage(m())} onKeyDown={onKey}
+    <div class="row" classList={{ unread: m().unread, selected: selected()?.id === m().id, picked: isPicked() }} role="option"
+      aria-selected={picked().size ? isPicked() : selected()?.id === m().id} data-id={props.id}
+      tabIndex={0} onClick={onClick} onKeyDown={onKey} onMouseDown={(e) => e.shiftKey && e.preventDefault() /* a range of messages, not of text */}
       onContextMenu={(e) => { e.preventDefault(); menu({ x: e.clientX, y: e.clientY }) }}>
-      <span class="avatar">{initials(senderLabel(m().from[0]))}</span>
+      <span class="pick-slot">
+        <span class="avatar">{initials(senderLabel(m().from[0]))}</span>
+        <input type="checkbox" class="pick" aria-label={`Selecionar: ${m().subject || '(sem assunto)'}`} checked={isPicked()}
+          onClick={(e) => { e.stopPropagation(); pick(e) }} onKeyDown={(e) => e.stopPropagation()} />
+      </span>
       <div class="row-body">
         <div class="row-line">
           <Show when={m().unread}><span class="dot" /></Show>
@@ -200,22 +218,44 @@ function Row(props: { id: number; byId: () => Map<number, Summary> }) {
   )
 }
 
+/** The checkbox that takes every message on screen, or lets go of all. */
+function PickAll() {
+  const all = () => messages().length > 0 && picked().size === messages().length
+  return (
+    <input type="checkbox" class="pick all" aria-label="Selecionar todas" title="Selecionar todas" checked={all()}
+      ref={(el) => createEffect(() => { el.indeterminate = picked().size > 0 && !all() })} onClick={() => (all() ? clearPicked() : pickAll())} />
+  )
+}
+
 function MessageList() {
   const byId = createMemo(() => new Map(messages().map((m) => [m.id, m])))
   return (
     <section class="list" aria-label="Mensagens">
-      <div class="list-head">
-        <div class="grow">
-          <h2>{view().title}</h2>
-          <span class="muted small">{total() ? `${messages().length} de ${total()}` : loading() ? 'Carregando…' : 'Nenhuma mensagem'}</span>
-        </div>
-        <div class="seg sm">
-          <button classList={{ on: !view().unread }} onClick={() => openView({ ...view(), unread: undefined })}>Todas</button>
-          <button classList={{ on: !!view().unread }} onClick={() => openView({ ...view(), unread: true })}>Não lidas</button>
-        </div>
-        <button class="icon-btn" aria-label="Atualizar" title="Atualizar" onClick={() => { loadMessages(); loadMailboxes() }}><Icon name="refresh" size={17} /></button>
+      <div class="list-head" classList={{ picking: picked().size > 0 }} role={picked().size ? 'toolbar' : undefined}
+        aria-label={picked().size ? 'Ações para as mensagens selecionadas' : undefined}>
+        <Show when={messages().length}><PickAll /></Show>
+        <Show when={picked().size} fallback={
+          <>
+            <div class="grow">
+              <h2>{view().title}</h2>
+              <span class="muted small">{total() ? `${messages().length} de ${total()}` : loading() ? 'Carregando…' : 'Nenhuma mensagem'}</span>
+            </div>
+            <div class="seg sm">
+              <button classList={{ on: !view().unread }} onClick={() => openView({ ...view(), unread: undefined })}>Todas</button>
+              <button classList={{ on: !!view().unread }} onClick={() => openView({ ...view(), unread: true })}>Não lidas</button>
+            </div>
+            <button class="icon-btn" aria-label="Atualizar" title="Atualizar" onClick={() => { loadMessages(); loadMailboxes() }}><Icon name="refresh" size={17} /></button>
+          </>
+        }>
+          <span class="grow pick-count" aria-live="polite">{picked().size === 1 ? '1 selecionada' : `${picked().size} selecionadas`}</span>
+          {/* by position, not by action: "add to favorites" turns into "remove" in place and keeps the focus */}
+          <Index each={batchBar(pickedMessages())}>
+            {(it) => <button class="icon-btn" classList={{ danger: !!it().danger }} aria-label={it().label} title={it().label} onClick={() => it().run?.()}><Icon name={it().icon!} size={17} /></button>}
+          </Index>
+          <button class="icon-btn" aria-label="Limpar seleção" title="Limpar seleção (Esc)" onClick={clearPicked}><Icon name="x" size={17} /></button>
+        </Show>
       </div>
-      <div class="rows" role="listbox" aria-label={view().title}>
+      <div class="rows" role="listbox" aria-multiselectable="true" aria-label={view().title}>
         <Show when={messages().length || loading()} fallback={
           <div class="empty"><Icon name="inbox" size={40} /><p class="empty-title">Nada por aqui</p><p class="muted">{view().text ? 'Nenhum email corresponde à busca.' : 'As mensagens que chegarem aparecem aqui na hora.'}</p></div>
         }>
@@ -235,7 +275,7 @@ function MessageList() {
 
 const SHORTCUTS: [string, string][] = [
   ['j / k', 'Próxima / anterior'], ['Enter', 'Abrir'], ['u', 'Voltar para a lista'], ['c', 'Escrever'], ['r', 'Responder'],
-  ['a', 'Responder a todos'], ['f', 'Encaminhar'], ['e', 'Arquivar'], ['#', 'Excluir'], ['!', 'Spam'], ['s', 'Favorito'], ['Shift+F10', 'Ações da mensagem'], ['/', 'Buscar'], ['?', 'Atalhos'],
+  ['a', 'Responder a todos'], ['f', 'Encaminhar'], ['e', 'Arquivar'], ['#', 'Excluir'], ['!', 'Spam'], ['s', 'Favorito'], ['x', 'Selecionar'], ['Ctrl+A', 'Selecionar todas'], ['Shift+I', 'Marcar como lida'], ['Shift+U', 'Marcar como não lida'], ['Shift+F10', 'Ações da mensagem'], ['/', 'Buscar'], ['?', 'Atalhos'],
 ]
 
 export default function MailApp() {
@@ -275,14 +315,26 @@ export default function MailApp() {
   const onKey = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement
     if (dialogOpen()) return // a question is on screen: keys belong to it
-    if (t.closest('input, textarea, [contenteditable], .composer') || e.metaKey || e.ctrlKey || e.altKey) return
+    if (t.closest('input:not([type=checkbox]), textarea, [contenteditable], .composer') || e.altKey) return
+    if (e.metaKey || e.ctrlKey) {
+      if (e.key.toLowerCase() === 'a' && screen() === 'mail' && messages().length) {
+        e.preventDefault() // all the messages, not all the text of the page
+        pickAll()
+      }
+      return
+    }
     const m = selected()
+    // Actions go to the picked messages when there are any; otherwise to the open one.
+    const some = picked().size ? pickedMessages() : m ? [m] : []
+    const focused = Number((t.closest('.row') as HTMLElement | null)?.dataset.id) || m?.id
     const actions: Record<string, () => void> = {
       j: () => move(1), k: () => move(-1), u: closeMessage, c: () => openComposer('new'), '/': () => document.getElementById('search')?.focus(),
-      '?': () => setHelp(!help()), Escape: () => setHelp(false),
+      '?': () => setHelp(!help()), Escape: () => { setHelp(false); clearPicked() },
+      x: () => focused && togglePick(focused),
+      I: () => setFlagMany(some, 'seen', true), U: () => setFlagMany(some, 'seen', false),
       r: () => m && openComposer('reply'), a: () => m && openComposer('replyAll'), f: () => m && openComposer('forward'),
-      e: () => m && moveTo(m, 'archive', 'Mensagem arquivada'), '#': () => m && deleteMessage(m),
-      '!': () => m && moveTo(m, 'junk', 'Movida para Spam'), s: () => m && setFlag(m, 'flagged', !m.flagged),
+      e: () => archive(some), '#': () => deleteMessages(some),
+      '!': () => markJunk(some), s: () => setFlagMany(some, 'flagged', !some.every((x) => x.flagged)),
     }
     const fn = actions[e.key]
     if (fn) {
