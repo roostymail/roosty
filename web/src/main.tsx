@@ -10,6 +10,7 @@ import Setup from './pages/admin/Setup'
 import AdminLogin from './pages/admin/AdminLogin'
 import Admin from './pages/admin/Admin'
 import Icon from './components/Icon'
+import { Dialogs } from './components/Dialog'
 
 function Toasts() {
   return (
@@ -42,6 +43,7 @@ function App() {
         <Match when={p().startsWith('/admin')}><Admin /></Match>
         <Match when={p() === '/login'}><Login /></Match>
       </Switch>
+      <Dialogs />
       <Toasts />
     </Show>
   )

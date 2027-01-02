@@ -5,6 +5,7 @@ import { navigate } from '../lib/router'
 import { applyUserTheme, initials, me, setMe, shortDate, toast, updatePrefs, brand } from '../lib/state'
 import { THEMES } from '../lib/theme'
 import Icon from '../components/Icon'
+import { askText, dialogOpen } from '../components/Dialog'
 import { Brand } from '../components/Logo'
 import Reader from './mail/Reader'
 import Composer, { composer, openComposer } from './mail/Composer'
@@ -83,16 +84,22 @@ function TopBar() {
   )
 }
 
+/** What is wrong with a folder name, in words for the user. The server checks again. */
+function folderNameProblem(name: string) {
+  if (name.length > 100) return 'O nome pode ter no máximo 100 caracteres.'
+  if (/[\u0000-\u001f\u007f]/.test(name)) return 'O nome tem caracteres que não podem ser usados.'
+}
+
 function Sidebar() {
   const sys = () => mailboxes().filter((m) => m.role)
   const custom = () => mailboxes().filter((m) => !m.role)
   const isActive = (id: string, flagged = false) => screen() === 'mail' && view().mailbox === id && !!view().flagged === flagged && !view().text
   const [foldersOpen, setFoldersOpen] = createSignal(true)
   const newFolder = async () => {
-    const name = window.prompt('Nome da nova pasta')
-    if (!name?.trim()) return
+    const name = await askText({ title: 'Nova pasta', label: 'Nome da pasta', confirm: 'Criar', validate: folderNameProblem })
+    if (!name) return
     try {
-      await batch([['Mailbox/create', { name: name.trim() }, 'c']])
+      await batch([['Mailbox/create', { name }, 'c']])
       loadMailboxes()
     } catch (e) {
       toast((e as Error).message, 'error')
@@ -249,6 +256,7 @@ export default function MailApp() {
   }
   const onKey = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement
+    if (dialogOpen()) return // a question is on screen: keys belong to it
     if (t.closest('input, textarea, [contenteditable], .composer') || e.metaKey || e.ctrlKey || e.altKey) return
     const m = selected()
     const actions: Record<string, () => void> = {
