@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@solidjs/testing-library'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Body, Summary } from '../../lib/api'
 import { me, setMe, setToasts, toasts } from '../../lib/state'
 import { bodyOf, summary } from '../../test/data'
@@ -185,6 +185,10 @@ describe('Reader: remote images', () => {
     ])
     expect(me()?.prefs.trustedSenders).toEqual(['loja@exemplo.test', 'ana@roosty.test'])
     expect(toasts().map((t) => t.text)).toEqual(['Imagens de Ana@Roosty.Test serão sempre exibidas'])
+    // The list is saved a moment later. Waiting for it here keeps that request out of the tests that follow.
+    await vi.waitFor(() => expect(srv.requests).toEqual([
+      { route: 'PUT /api/prefs', body: { trustedSenders: ['loja@exemplo.test', 'ana@roosty.test'] } },
+    ]), { timeout: 2000 })
   })
 
   it('trusts nobody when the server refuses', async () => {
