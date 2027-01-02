@@ -1,9 +1,9 @@
 import { askChoice, askConfirm } from '../../components/Dialog'
 import type { MenuEntry, MenuItem } from '../../components/Menu'
-import { batch, type Summary } from '../../lib/api'
+import { batch, type Mailbox, type Summary } from '../../lib/api'
 import { toast } from '../../lib/state'
 import { openComposer } from './Composer'
-import { body, loadMailboxes, mailboxes, moveMany, openMessage, ROLE_ICON, ROLE_LABEL, selected, setFlagMany } from './store'
+import { body, emptyMailbox, loadMailboxes, mailboxes, markAllRead, moveMany, openMessage, ROLE_ICON, ROLE_LABEL, selected, setFlagMany } from './store'
 
 // What can be done with messages, one or several, and the menu that offers
 // it. The rules by folder are in section 6 of the backlog: each folder shows
@@ -134,4 +134,31 @@ export function messageMenu(about: Summary | Summary[]): MenuEntry[] {
 /** The actions of the bar shown over the list while messages are picked: marking and organizing. */
 export function batchBar(list: Summary[]): MenuItem[] {
   return list.length ? groups(list).slice(2).flat() : []
+}
+
+// ---- a whole folder ----
+
+/** Empties the Trash or the Spam folder, after a yes: the messages are gone for good. */
+async function emptyFolder(box: Mailbox) {
+  const trash = box.role === 'trash'
+  const what = box.total === 1 ? '1 mensagem será apagada' : `${box.total} mensagens serão apagadas`
+  const yes = await askConfirm({
+    title: trash ? 'Esvaziar a Lixeira?' : 'Esvaziar o Spam?',
+    message: `${what} para sempre. Não dá para desfazer.`,
+    confirm: 'Esvaziar', danger: true,
+  })
+  if (yes) await emptyMailbox(box.id, trash ? 'Lixeira esvaziada' : 'Spam esvaziado')
+}
+
+/** What can be done with a folder as a whole. Only the Trash and the Spam folder can be emptied, and the server refuses any other. */
+export function folderMenu(box: Mailbox): MenuEntry[] {
+  const entries: MenuEntry[] = [
+    { id: 'read-all', label: 'Marcar todas como lidas', icon: 'mailOpen', disabled: !box.unread, run: () => markAllRead(box.id) },
+  ]
+  if (box.role === 'trash' || box.role === 'junk') {
+    entries.push('separator', {
+      id: 'empty', label: `Esvaziar ${ROLE_LABEL[box.role]}`, icon: 'trash', danger: true, disabled: !box.total, run: () => emptyFolder(box),
+    })
+  }
+  return entries
 }

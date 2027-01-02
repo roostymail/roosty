@@ -277,3 +277,48 @@ async function moveBack(calls: { mailbox: string; ids: number[]; moveTo: string 
 }
 
 export const moveTo = (m: Summary, role: string, label: string) => moveMany([m], role, label)
+
+// ---- whole folders ----
+// Neither can be undone: they take the place of an action that could be.
+
+/** Marks every message of a folder as read: the ones on the screen and the ones not loaded. */
+export async function markAllRead(mailbox: string) {
+  forgetUndo()
+  solidBatch(() => {
+    setMailboxes((l) => l.map((b) => (b.id === mailbox ? { ...b, unread: 0 } : b)))
+    setMessages((l) => l.map((m) => (m.mailbox === mailbox && m.unread ? { ...m, unread: false } : m)))
+    const s = selected()
+    if (s && s.mailbox === mailbox && s.unread) setSelected({ ...s, unread: false })
+  })
+  try {
+    await batch([['Mailbox/markAllRead', { mailbox }, 'r']])
+    toast('Todas as mensagens marcadas como lidas')
+    // A list of unread messages only has none left to show.
+    if (view().mailbox === mailbox && view().unread) loadMessages()
+  } catch (e) {
+    toast((e as Error).message, 'error')
+    loadMessages()
+    loadMailboxes()
+  }
+}
+
+/** Deletes, for good, every message of the Trash or of the Spam folder. Nothing changes on the screen before the server says it is done. */
+export async function emptyMailbox(mailbox: string, done: string) {
+  forgetUndo()
+  try {
+    await batch([['Mailbox/empty', { mailbox }, 'e']])
+    solidBatch(() => {
+      setMailboxes((l) => l.map((b) => (b.id === mailbox ? { ...b, total: 0, unread: 0 } : b)))
+      if (view().mailbox !== mailbox) return
+      setMessages([])
+      setTotal(0)
+      clearPicked()
+      closeMessage()
+    })
+    toast(done)
+  } catch (e) {
+    toast((e as Error).message, 'error')
+    loadMessages()
+    loadMailboxes()
+  }
+}

@@ -562,3 +562,90 @@ func TestIT_MoveAnswersWhereTheMessagesWent(t *testing.T) {
 		t.Errorf("a flag change must not say the message was moved: %v", res)
 	}
 }
+
+func TestIT_MarkAllReadAndEmptyFolders(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	for _, s := range []string{"Lixo", "Restos", "Propaganda", "Fica"} {
+		c.deliver(c.user1, s+" "+token, "corpo")
+	}
+	id := func(subject string) any { return waitFor(t, cl, "INBOX", subject+" "+token)["id"] }
+	count := func(box, filter string) float64 {
+		t.Helper()
+		_, total := queryIDs(t, cl, fmt.Sprintf(`{"mailbox":%q,"filter":%s}`, box, filter))
+		return total
+	}
+	for _, s := range []string{"Lixo", "Restos", "Propaganda", "Fica"} {
+		id(s)
+	}
+
+	// every message of the folder becomes read, and only of that folder
+	if count("INBOX", `{"unread":true}`) < 4 {
+		t.Fatal("the new messages should be unread to begin with")
+	}
+	res := apiCall(t, cl, "Mailbox/markAllRead", `{"mailbox":"INBOX"}`)
+	if res["ok"] != true {
+		t.Errorf("markAllRead answered %v", res)
+	}
+	if n := count("INBOX", `{"unread":true}`); n != 0 {
+		t.Errorf("%v messages still unread in the inbox after markAllRead", n)
+	}
+	if summary(t, cl, "INBOX", id("Fica"))["unread"] != false {
+		t.Error("a message is still unread after markAllRead")
+	}
+
+	apiCall(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%v,%v],"destroy":true}`, id("Lixo"), id("Restos")))
+	apiCall(t, cl, "Email/set", fmt.Sprintf(`{"mailbox":"INBOX","ids":[%v],"moveToRole":"junk"}`, id("Propaganda")))
+	trash, junk := boxByRole(t, cl, "trash"), boxByRole(t, cl, "junk")
+	waitFor(t, cl, trash, "Lixo "+token)
+	waitFor(t, cl, junk, "Propaganda "+token)
+
+	// only the trash and the spam folder can be emptied; the refusal changes nothing
+	own := "Pasta" + token
+	apiCall(t, cl, "Mailbox/create", fmt.Sprintf(`{"name":%q}`, own))
+	for _, box := range []string{"INBOX", own, "Nao existe " + token, ""} {
+		if msg := apiErr(t, cl, "Mailbox/empty", fmt.Sprintf(`{"mailbox":%q}`, box)); msg == "" {
+			t.Errorf("emptying %q was not refused", box)
+		}
+	}
+	apiErr(t, cl, "Mailbox/empty", `{}`)
+	apiErr(t, cl, "Mailbox/empty", fmt.Sprintf(`{"mailbox":%q,"force":true}`, trash))
+	apiErr(t, cl, "Mailbox/empty", `{"mailbox":["INBOX"]}`)
+	if summary(t, cl, "INBOX", id("Fica"))["subject"] != "Fica "+token {
+		t.Fatal("a refused empty took a message out of the inbox")
+	}
+	if gone(t, cl, trash, "Lixo "+token) {
+		t.Fatal("a refused empty took a message out of the trash")
+	}
+
+	// the trash: everything in it is gone for good, and nothing else
+	if res := apiCall(t, cl, "Mailbox/empty", fmt.Sprintf(`{"mailbox":%q}`, trash)); res["ok"] != true {
+		t.Errorf("empty answered %v", res)
+	}
+	if n := count(trash, `{}`); n != 0 {
+		t.Errorf("%v messages left in the trash after emptying it", n)
+	}
+	if gone(t, cl, junk, "Propaganda "+token) {
+		t.Error("emptying the trash took a message out of the spam folder")
+	}
+	if summary(t, cl, "INBOX", id("Fica"))["subject"] != "Fica "+token {
+		t.Error("emptying the trash took a message out of the inbox")
+	}
+
+	// the spam folder too
+	apiCall(t, cl, "Mailbox/empty", fmt.Sprintf(`{"mailbox":%q}`, junk))
+	if n := count(junk, `{}`); n != 0 {
+		t.Errorf("%v messages left in the spam folder after emptying it", n)
+	}
+
+	// an empty folder is not an error, for either method
+	apiCall(t, cl, "Mailbox/empty", fmt.Sprintf(`{"mailbox":%q}`, trash))
+	apiCall(t, cl, "Mailbox/markAllRead", fmt.Sprintf(`{"mailbox":%q}`, trash))
+
+	// wrong questions
+	apiErr(t, cl, "Mailbox/markAllRead", `{}`)
+	apiErr(t, cl, "Mailbox/markAllRead", `{"mailbox":""}`)
+	apiErr(t, cl, "Mailbox/markAllRead", `{"mailbox":"INBOX","ids":[1]}`)
+	apiErr(t, cl, "Mailbox/markAllRead", fmt.Sprintf(`{"mailbox":"Nao existe %s"}`, token))
+}

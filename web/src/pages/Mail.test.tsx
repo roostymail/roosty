@@ -1,9 +1,9 @@
-import { fireEvent, render, screen } from '@solidjs/testing-library'
+import { fireEvent, render, screen, within } from '@solidjs/testing-library'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialogs } from '../components/Dialog'
 import { ContextMenus } from '../components/Menu'
 import { setBrand, setMe, setToasts, toasts } from '../lib/state'
-import { bodyOf, boxes, summary } from '../test/data'
+import { allBoxes, bodyOf, boxes, summary } from '../test/data'
 import { fakeServer, settle, type FakeServer } from '../test/server'
 import MailApp from './Mail'
 import { setComposer } from './mail/Composer'
@@ -647,5 +647,78 @@ describe('Mail: undo', () => {
     await app()
     fireEvent.keyDown(document.body, { key: '?' })
     expect(screen.getByRole('dialog', { name: 'Atalhos de teclado' }).textContent).toContain('Ctrl+ZDesfazer')
+  })
+})
+
+describe('Mail: actions of the folder', () => {
+  const rows = (c: HTMLElement) => Array.from(c.querySelectorAll('.row')) as HTMLElement[]
+  const items = () => screen.getAllByRole('menuitem').map((b) => b.querySelector('.ctx-label')!.textContent)
+  const more = () => screen.queryByRole('button', { name: 'Ações da pasta' })
+  const open = async (c: HTMLElement, name: string) => {
+    fireEvent.click(Array.from(c.querySelectorAll('.sidebar .nav-item')).find((b) => b.querySelector('.grow')?.textContent === name)!)
+    await settle()
+  }
+
+  it('the head of the list has a menu for the folder, named after it', async () => {
+    const { container } = await app()
+    expect(more()!.getAttribute('aria-haspopup')).toBe('menu')
+    fireEvent.click(more()!)
+    expect(screen.getByRole('menu').getAttribute('aria-label')).toBe('Ações da pasta')
+    expect(screen.getByRole('menu').textContent).toContain('Entrada')
+    expect(items()).toEqual(['Marcar todas como lidas'])
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    setMailboxes(allBoxes())
+    await open(container, 'Lixeira')
+    fireEvent.click(more()!)
+    expect(screen.getByRole('menu').textContent).toContain('Lixeira')
+    expect(items()).toEqual(['Marcar todas como lidas', 'Esvaziar Lixeira'])
+  })
+
+  it('marking all as read shows on the rows and on the count of the folder', async () => {
+    const { srv, container } = await app()
+    srv.on('Mailbox/markAllRead', () => ({ ok: true }))
+    expect(rows(container).some((r) => r.classList.contains('unread'))).toBe(true)
+    fireEvent.click(more()!)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Marcar todas como lidas' }))
+    await settle()
+    expect(srv.argsOf('Mailbox/markAllRead')).toEqual([{ mailbox: 'INBOX' }])
+    expect(rows(container).some((r) => r.classList.contains('unread'))).toBe(false)
+    expect(container.querySelector('.sidebar .nav-item.active .count')).toBeNull()
+    fireEvent.click(more()!)
+    expect(screen.getByRole('menuitem', { name: /Marcar todas como lidas/ }).getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('emptying the trash asks first, then leaves the list empty', async () => {
+    const { srv, container } = await app()
+    srv.on('Mailbox/empty', () => ({ ok: true }))
+    setMailboxes(allBoxes())
+    await open(container, 'Lixeira')
+    expect(rows(container).length).toBeGreaterThan(0)
+    fireEvent.click(more()!)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Esvaziar Lixeira' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Esvaziar a Lixeira?' })
+    expect(srv.argsOf('Mailbox/empty')).toEqual([])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Esvaziar' }))
+    await settle()
+    expect(srv.argsOf('Mailbox/empty')).toEqual([{ mailbox: 'Trash' }])
+    expect(rows(container)).toHaveLength(0)
+    expect(container.querySelector('.list-head')!.textContent).toContain('Nenhuma mensagem')
+    expect(said()).toEqual([['Lixeira esvaziada', 'info']])
+  })
+
+  it('is not offered where the list is not the whole folder: a search, the favorites, a selection', async () => {
+    const { container } = await app()
+    await open(container, 'Favoritos')
+    expect(more()).toBeNull()
+    await open(container, 'Entrada')
+    expect(more()).not.toBeNull()
+    const search = document.getElementById('search') as HTMLInputElement
+    fireEvent.input(search, { target: { value: 'contrato' } })
+    fireEvent.submit(search.form!)
+    await settle()
+    expect(more()).toBeNull()
+    await open(container, 'Entrada')
+    fireEvent.keyDown(document.body, { key: 'a', ctrlKey: true })
+    expect(more()).toBeNull()
   })
 })

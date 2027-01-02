@@ -127,6 +127,18 @@ func (s *Server) dispatch(r *http.Request, u *userCtx, sess *mail.Session, name 
 		}
 		return map[string]bool{"ok": true}, sessCreate(sess, a.Name)
 
+	case "Mailbox/markAllRead", "Mailbox/empty":
+		var a struct {
+			Mailbox string `json:"mailbox"`
+		}
+		if err := decode(args, &a); err != nil || a.Mailbox == "" {
+			return nil, fmt.Errorf("argumentos inválidos")
+		}
+		if name == "Mailbox/empty" {
+			return setResult{OK: true}, sess.Empty(a.Mailbox)
+		}
+		return setResult{OK: true}, sess.MarkAllSeen(a.Mailbox)
+
 	case "Email/query":
 		var a struct {
 			Mailbox  string      `json:"mailbox"`
@@ -301,7 +313,7 @@ func (s *Server) dispatch(r *http.Request, u *userCtx, sess *mail.Session, name 
 var methods = map[string]string{}
 
 func init() {
-	for _, m := range []string{"Mailbox/get", "Mailbox/create", "Email/query", "Email/get", "Email/body",
+	for _, m := range []string{"Mailbox/get", "Mailbox/create", "Mailbox/markAllRead", "Mailbox/empty", "Email/query", "Email/get", "Email/body",
 		"Email/set", "Email/send", "Email/saveDraft", "Sender/trust"} {
 		methods[m] = m
 	}

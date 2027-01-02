@@ -5,9 +5,9 @@ import type { MenuEntry, MenuItem } from '../../components/Menu'
 import { setMe, setToasts, toasts } from '../../lib/state'
 import { allBoxes, bodyOf, summary } from '../../test/data'
 import { fakeServer, settle, type FakeServer } from '../../test/server'
-import { batchBar, folderNameProblem, messageMenu, menuTitle, moveToFolder } from './actions'
+import { batchBar, folderMenu, folderNameProblem, messageMenu, menuTitle, moveToFolder } from './actions'
 import { composer, setComposer } from './Composer'
-import { clearPicked, messages, selected, setBody, setMailboxes, setMessages, setSelected, setTotal, setView } from './store'
+import { clearPicked, canUndo, forgetUndo, mailboxes, messages, selected, total, setBody, setMailboxes, setMessages, setSelected, setTotal, setView } from './store'
 
 const labels = (entries: MenuEntry[]) => entries.map((e) => (e === 'separator' ? '—' : e.label))
 const pick = (entries: MenuEntry[], label: string) => {
@@ -28,6 +28,7 @@ beforeEach(() => {
   setComposer(null)
   setToasts([])
   clearPicked()
+  forgetUndo()
   setMe({ email: 'marina@roosty.test', prefs: {} })
   window.innerWidth = 1280
   srv = fakeServer({
@@ -391,5 +392,180 @@ describe('folderNameProblem', () => {
     expect(folderNameProblem('x'.repeat(100))).toBeUndefined()
     expect(folderNameProblem('x'.repeat(101))).toBe('O nome pode ter no máximo 100 caracteres.')
     expect(folderNameProblem('a\tb')).toBe('O nome tem caracteres que não podem ser usados.')
+  })
+})
+
+describe('folderMenu', () => {
+  const box = (id: string) => mailboxes().find((b) => b.id === id)!
+  const told = () => toasts().map((t) => [t.text, t.kind])
+  /** Opens a folder as the app does: its messages in the list. */
+  const inFolder = (id: string, list = [summary(8, { mailbox: id }), summary(7, { mailbox: id, unread: false })]) => {
+    setView({ mailbox: id, title: id })
+    setMessages(list)
+    setTotal(list.length)
+  }
+  beforeEach(() => {
+    srv.on('Mailbox/markAllRead', () => ({ ok: true }))
+    srv.on('Mailbox/empty', () => ({ ok: true }))
+    srv.on('Email/query', () => ({ ids: [], total: 0 }))
+    srv.on('Email/get', () => ({ list: [] }))
+  })
+
+  it.each([
+    ['INBOX', ['Marcar todas como lidas']],
+    ['Projetos', ['Marcar todas como lidas']],
+    ['Sent', ['Marcar todas como lidas']],
+    ['Trash', ['Marcar todas como lidas', '—', 'Esvaziar Lixeira']],
+    ['Junk', ['Marcar todas como lidas', '—', 'Esvaziar Spam']],
+  ])('in %s offers %j', (id, want) => {
+    expect(labels(folderMenu(box(id)))).toEqual(want)
+  })
+
+  it('has nothing to mark in a folder with no unread message, and nothing to empty in an empty one', () => {
+    setMailboxes(allBoxes().map((b) => (b.id === 'Trash' ? { ...b, total: 0, unread: 0 } : b)))
+    const menu = folderMenu(box('Trash'))
+    expect(pick(menu, 'Marcar todas como lidas').disabled).toBe(true)
+    expect(pick(menu, 'Esvaziar Lixeira').disabled).toBe(true)
+    expect(pick(folderMenu(box('INBOX')), 'Marcar todas como lidas').disabled).toBeFalsy()
+    expect(pick(folderMenu(box('Junk')), 'Esvaziar Spam').disabled).toBeFalsy()
+    expect(pick(folderMenu(box('Junk')), 'Esvaziar Spam').danger).toBe(true)
+  })
+
+  it('marks every message of the open folder as read, on the screen and on the server', async () => {
+    setSelected(messages()[0])
+    await pick(folderMenu(box('INBOX')), 'Marcar todas como lidas').run!()
+    await settle()
+    expect(srv.argsOf('Mailbox/markAllRead')).toEqual([{ mailbox: 'INBOX' }])
+    expect(messages().map((m) => m.unread)).toEqual([false, false, false])
+    expect(selected()!.unread).toBe(false)
+    expect(box('INBOX').unread).toBe(0)
+    expect(told()).toEqual([['Todas as mensagens marcadas como lidas', 'info']])
+  })
+
+  it('marks a folder that is not the open one without touching the list', async () => {
+    setMailboxes(allBoxes().map((b) => (b.id === 'Projetos' ? { ...b, unread: 4 } : b)))
+    await pick(folderMenu(box('Projetos')), 'Marcar todas como lidas').run!()
+    await settle()
+    expect(srv.argsOf('Mailbox/markAllRead')).toEqual([{ mailbox: 'Projetos' }])
+    expect(box('Projetos').unread).toBe(0)
+    expect(box('INBOX').unread).toBe(2)
+    expect(messages().map((m) => m.unread)).toEqual([true, false, true])
+  })
+
+  it('reads the list again when only unread messages are shown, since none is left', async () => {
+    setView({ mailbox: 'INBOX', title: 'Entrada', unread: true })
+    await pick(folderMenu(box('INBOX')), 'Marcar todas como lidas').run!()
+    await settle()
+    expect(srv.argsOf('Email/query')).toHaveLength(1)
+    expect(messages()).toEqual([])
+  })
+
+  it('says so and reads everything again when marking fails', async () => {
+    srv.on('Mailbox/markAllRead', () => { throw new Error('servidor fora do ar') })
+    await pick(folderMenu(box('INBOX')), 'Marcar todas como lidas').run!()
+    await settle()
+    expect(told()).toEqual([['servidor fora do ar', 'error']])
+    expect(srv.argsOf('Email/query')).toHaveLength(1)
+    expect(srv.argsOf('Mailbox/get')).toHaveLength(1)
+  })
+
+  it('an action on a folder is not undone, and takes the place of one that could be', async () => {
+    srv.on('Email/set', (a) => ({ ok: true, moved: { mailbox: 'Archive', ids: a.ids } }))
+    await pick(messageMenu(messages()[0]), 'Arquivar').run!()
+    await settle()
+    expect(canUndo()).toBe(true)
+    await pick(folderMenu(box('INBOX')), 'Marcar todas como lidas').run!()
+    await settle()
+    expect(canUndo()).toBe(false)
+    expect(toasts().some((t) => t.action)).toBe(false)
+  })
+
+  it.each([
+    ['Trash', 'Esvaziar Lixeira', 'Esvaziar a Lixeira?', 'Lixeira esvaziada'],
+    ['Junk', 'Esvaziar Spam', 'Esvaziar o Spam?', 'Spam esvaziado'],
+  ])('empties %s only after a yes', async (id, label, question, done) => {
+    render(() => <Dialogs />)
+    inFolder(id)
+    setSelected(messages()[0])
+    const going = pick(folderMenu(box(id)), label).run!()
+    const dialog = await screen.findByRole('dialog', { name: question })
+    expect(dialog.textContent).toContain('para sempre')
+    expect(srv.argsOf('Mailbox/empty')).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Esvaziar' }))
+    await going
+    await settle()
+    expect(srv.argsOf('Mailbox/empty')).toEqual([{ mailbox: id }])
+    expect(messages()).toEqual([])
+    expect(total()).toBe(0)
+    expect(selected()).toBe(null)
+    expect(box(id).total).toBe(0)
+    expect(told()).toEqual([[done, 'info']])
+  })
+
+  it('emptying the trash leaves nothing to undo: the message deleted just before is gone with the rest', async () => {
+    render(() => <Dialogs />)
+    srv.on('Email/set', (a) => ({ ok: true, moved: { mailbox: 'Trash', ids: a.ids } }))
+    await pick(messageMenu(messages()[0]), 'Excluir').run!()
+    await settle()
+    expect(canUndo()).toBe(true)
+    const going = pick(folderMenu(box('Trash')), 'Esvaziar Lixeira').run!()
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Esvaziar' }))
+    await going
+    await settle()
+    expect(canUndo()).toBe(false)
+    expect(toasts().some((t) => t.action)).toBe(false)
+  })
+
+  it('says how many messages will be lost', async () => {
+    render(() => <Dialogs />)
+    setMailboxes(allBoxes().map((b) => (b.id === 'Trash' ? { ...b, total: 12 } : b)))
+    pick(folderMenu(box('Trash')), 'Esvaziar Lixeira').run!()
+    expect((await screen.findByRole('dialog')).textContent).toContain('12 mensagens serão apagadas para sempre')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    await settle()
+    setMailboxes(allBoxes())
+    pick(folderMenu(box('Trash')), 'Esvaziar Lixeira').run!()
+    expect((await screen.findByRole('dialog')).textContent).toContain('1 mensagem será apagada para sempre')
+  })
+
+  it('empties nothing on a no', async () => {
+    render(() => <Dialogs />)
+    inFolder('Trash')
+    const going = pick(folderMenu(box('Trash')), 'Esvaziar Lixeira').run!()
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    await going
+    await settle()
+    expect(srv.argsOf('Mailbox/empty')).toEqual([])
+    expect(messages()).toHaveLength(2)
+    expect(told()).toEqual([])
+  })
+
+  it('leaves the list alone when the folder emptied is not the open one', async () => {
+    render(() => <Dialogs />)
+    const going = pick(folderMenu(box('Trash')), 'Esvaziar Lixeira').run!()
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Esvaziar' }))
+    await going
+    await settle()
+    expect(srv.argsOf('Mailbox/empty')).toEqual([{ mailbox: 'Trash' }])
+    expect(messages()).toHaveLength(3)
+    expect(box('Trash').total).toBe(0)
+  })
+
+  it('says so and reads everything again when emptying fails', async () => {
+    render(() => <Dialogs />)
+    srv.on('Mailbox/empty', () => { throw new Error('só a Lixeira e o Spam podem ser esvaziados') })
+    inFolder('Trash')
+    const going = pick(folderMenu(box('Trash')), 'Esvaziar Lixeira').run!()
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Esvaziar' }))
+    await going
+    await settle()
+    expect(told()).toEqual([['só a Lixeira e o Spam podem ser esvaziados', 'error']])
+    expect(box('Trash').total).toBe(1)
+    expect(srv.argsOf('Email/query')).toHaveLength(1)
+    expect(srv.argsOf('Mailbox/get')).toHaveLength(1)
   })
 })

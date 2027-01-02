@@ -7,7 +7,7 @@ import { THEMES } from '../lib/theme'
 import Icon from '../components/Icon'
 import { askText, dialogOpen } from '../components/Dialog'
 import { openMenu } from '../components/Menu'
-import { archive, batchBar, deleteMessages, folderNameProblem, markJunk, menuTitle, messageMenu, moveToFolder } from './mail/actions'
+import { archive, batchBar, deleteMessages, folderMenu, folderNameProblem, markJunk, menuTitle, messageMenu, moveToFolder } from './mail/actions'
 import { Brand } from '../components/Logo'
 import Reader from './mail/Reader'
 import Composer, { composer, openComposer } from './mail/Composer'
@@ -245,6 +245,15 @@ function MessageList() {
               <button classList={{ on: !!view().unread }} onClick={() => openView({ ...view(), unread: true })}>Não lidas</button>
             </div>
             <button class="icon-btn" aria-label="Atualizar" title="Atualizar" onClick={() => { loadMessages(); loadMailboxes() }}><Icon name="refresh" size={17} /></button>
+            {/* for the folder as a whole: not on a search or on the favorites, which show only part of it */}
+            <Show when={!view().text && !view().flagged && mailboxes().find((b) => b.id === view().mailbox)}>
+              {(box) => (
+                <button class="icon-btn" aria-label="Ações da pasta" title="Ações da pasta" aria-haspopup="menu"
+                  onClick={(e) => openMenu({ at: e.currentTarget, label: 'Ações da pasta', title: view().title, entries: folderMenu(box()) })}>
+                  <Icon name="more" size={17} />
+                </button>
+              )}
+            </Show>
           </>
         }>
           <span class="grow pick-count" aria-live="polite">{picked().size === 1 ? '1 selecionada' : `${picked().size} selecionadas`}</span>
