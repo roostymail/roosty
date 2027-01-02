@@ -116,6 +116,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/events", s.user(s.handleEvents))
 	m.HandleFunc("GET /api/attachment", s.user(s.handleAttachment))
 	m.HandleFunc("GET /api/inline", s.user(s.handleInline))
+	m.HandleFunc("GET /api/raw", s.user(s.handleRaw))
 	m.HandleFunc("POST /api/upload", s.user(s.handleUpload))
 	m.HandleFunc("GET /img/{sig}/{enc}", s.user(s.handleImageProxy))
 

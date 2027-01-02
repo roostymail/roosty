@@ -36,6 +36,16 @@ export interface ChoiceQuestion {
   /** Offers what was typed as a new option; returns the label of that offer. */
   create?: (text: string) => string
 }
+export interface TextToShow {
+  title: string
+  /** Shown exactly as it is, as text. */
+  text: string
+  /** A line above the text, for what the reader must know about it. */
+  note?: string
+  /** A second button, which leaves the text open. */
+  action?: { label: string; run: () => void }
+}
+
 /** One of the options, or the text typed for a new one. */
 export type Choice = { id: string } | { create: string }
 
@@ -43,6 +53,7 @@ type Open =
   | { kind: 'text'; q: TextQuestion; done: (answer: string | null) => void }
   | { kind: 'confirm'; q: YesNoQuestion; done: (answer: boolean) => void }
   | { kind: 'choice'; q: ChoiceQuestion; done: (answer: Choice | null) => void }
+  | { kind: 'show'; q: TextToShow; done: () => void }
 
 const [open, setOpen] = createSignal<Open | null>(null)
 
@@ -53,6 +64,7 @@ function close(o: Open, answer: string | boolean | Choice | null) {
   if (open() === o) setOpen(null)
   if (o.kind === 'text') o.done(typeof answer === 'string' ? answer : null)
   else if (o.kind === 'confirm') o.done(answer === true)
+  else if (o.kind === 'show') o.done()
   else o.done(answer !== null && typeof answer === 'object' ? answer : null)
 }
 
@@ -76,6 +88,9 @@ export const askConfirm = (q: YesNoQuestion): Promise<boolean> => ask((done) => 
 /** Asks for one of a list, found by typing. Answers null when the user gives up. */
 export const askChoice = (q: ChoiceQuestion): Promise<Choice | null> => ask((done) => ({ kind: 'choice', q, done }))
 
+/** Shows a text to read, such as the source of a message. Answers when it is closed. */
+export const showText = (q: TextToShow): Promise<void> => ask((done) => ({ kind: 'show', q, done: () => done(undefined) }))
+
 /** What every dialog does with the keyboard: Esc gives up, Tab stays inside, and the focus goes back afterwards. */
 function modal(o: Open, box: () => HTMLElement) {
   let opener: Element | null = null
@@ -85,7 +100,7 @@ function modal(o: Open, box: () => HTMLElement) {
       close(o, null)
     } else if (e.key === 'Tab') {
       // Keep the focus inside: wrap at both ends, and pull it back in if it got out.
-      const list = Array.from(box().querySelectorAll<HTMLElement>('input, button:not([disabled])'))
+      const list = Array.from(box().querySelectorAll<HTMLElement>('input, button:not([disabled]), [tabindex="0"]'))
       const first = list[0]
       const last = list[list.length - 1]
       const at = document.activeElement
@@ -105,7 +120,7 @@ function modal(o: Open, box: () => HTMLElement) {
   })
 }
 
-function Box(props: { o: Exclude<Open, { kind: 'choice' }> }) {
+function Box(props: { o: Exclude<Open, { kind: 'choice' | 'show' }> }) {
   const o = props.o
   const titleId = createUniqueId()
   const textId = createUniqueId()
@@ -246,7 +261,36 @@ function Picker(props: { o: Extract<Open, { kind: 'choice' }> }) {
   )
 }
 
+/** A text to read. It is put on the page as text, never as markup: what it holds may have been written by anyone. */
+function Viewer(props: { o: Extract<Open, { kind: 'show' }> }) {
+  const o = props.o
+  const titleId = createUniqueId()
+  let box!: HTMLDivElement
+  let text!: HTMLPreElement
+
+  modal(o, () => box)
+  onMount(() => text.focus())
+
+  return (
+    <div class="modal-scrim dialog-scrim" onMouseDown={(e) => e.target === e.currentTarget && close(o, null)}>
+      <div ref={box} class="modal dialog viewer" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+        <h2 id={titleId}>{o.q.title}</h2>
+        <Show when={o.q.note}><p class="dialog-text">{o.q.note}</p></Show>
+        <pre ref={text} class="viewer-text" tabindex="0" aria-label={o.q.title}>{o.q.text}</pre>
+        <div class="dialog-actions">
+          <Show when={o.q.action}>{(a) => <button type="button" class="btn" onClick={() => a().run()}>{a().label}</button>}</Show>
+          <button type="button" class="btn primary" onClick={() => close(o, null)}>Fechar</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** Where the questions are drawn. Mounted once, at the top of the app. */
 export function Dialogs() {
-  return <Show when={open()} keyed>{(o) => (o.kind === 'choice' ? <Picker o={o} /> : <Box o={o} />)}</Show>
+  return (
+    <Show when={open()} keyed>
+      {(o) => (o.kind === 'choice' ? <Picker o={o} /> : o.kind === 'show' ? <Viewer o={o} /> : <Box o={o} />)}
+    </Show>
+  )
 }

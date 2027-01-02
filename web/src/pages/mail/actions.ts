@@ -1,6 +1,7 @@
-import { askChoice, askConfirm, askText } from '../../components/Dialog'
+import { askChoice, askConfirm, askText, showText } from '../../components/Dialog'
 import type { MenuEntry, MenuItem } from '../../components/Menu'
 import { batch, type Mailbox, type Summary } from '../../lib/api'
+import { rawHref } from '../../lib/attachments'
 import { toast } from '../../lib/state'
 import { openComposer } from './Composer'
 import { body, emptyMailbox, forgetUndo, loadMailboxes, mailboxes, markAllRead, moveMany, openMessage, openView, ROLE_ICON, ROLE_LABEL, selected, setFlagMany, view } from './store'
@@ -77,6 +78,50 @@ async function compose(m: Summary, mode: 'reply' | 'replyAll' | 'forward') {
   if (open()) openComposer(mode) // not when it failed to open: there would be nothing to quote
 }
 
+// ---- now and then: the address of the sender, the message as a file, its source ----
+
+async function copySender(m: Summary) {
+  try {
+    await navigator.clipboard.writeText(m.from[0].email)
+    toast('Endereço copiado')
+  } catch {
+    toast('Não foi possível copiar o endereço', 'error')
+  }
+}
+
+/** Saves the message as the mail server has it. The link is clicked for the user, so the browser treats it as any download. */
+function downloadRaw(m: Summary) {
+  const a = document.createElement('a')
+  a.href = rawHref(m.mailbox, m.id)
+  a.download = ''
+  a.hidden = true
+  document.body.append(a)
+  a.click()
+  a.remove()
+}
+
+const SOURCE_SHOWN = 256 * 1024 // bytes: more than that makes the page slow, and the file has it all
+
+/** Shows the message as it was sent, headers included. Whatever is in it is shown as text. */
+async function viewSource(m: Summary) {
+  let bytes: ArrayBuffer
+  try {
+    const res = await fetch(rawHref(m.mailbox, m.id), { credentials: 'same-origin' })
+    if (!res.ok) throw new Error(String(res.status))
+    bytes = await res.arrayBuffer()
+  } catch {
+    toast('Não foi possível carregar o código-fonte da mensagem', 'error')
+    return
+  }
+  const long = bytes.byteLength > SOURCE_SHOWN
+  void showText({
+    title: 'Código-fonte da mensagem',
+    text: new TextDecoder('utf-8').decode(long ? bytes.slice(0, SOURCE_SHOWN) : bytes),
+    note: long ? `A mensagem é longa: aqui estão os primeiros ${SOURCE_SHOWN / 1024} KB. Baixe o arquivo .eml para ver tudo.` : undefined,
+    action: { label: 'Baixar .eml', run: () => downloadRaw(m) },
+  })
+}
+
 /** Shown at the top of the menu when it is about more than one message. */
 export const menuTitle = (list: Summary[]) => (list.length > 1 ? `${list.length} mensagens` : undefined)
 
@@ -85,7 +130,7 @@ function groups(list: Summary[]): MenuItem[][] {
   const many = list.length > 1
   const role = roleOf(m)
   const s = many ? 's' : ''
-  const single = (it: MenuItem): MenuItem => (many ? { ...it, run: undefined, disabled: true, hint: 'Só com uma mensagem selecionada' } : it)
+  const single = (it: MenuItem): MenuItem => (many ? { ...it, run: undefined, items: undefined, disabled: true, hint: 'Só com uma mensagem selecionada' } : it)
   const anyUnread = list.some((x) => x.unread)
   const allFlagged = list.every((x) => x.flagged)
   const organize: MenuItem[] = []
@@ -121,6 +166,13 @@ function groups(list: Summary[]): MenuItem[][] {
         : { id: 'flag', label: 'Adicionar aos favoritos', icon: 'star', shortcut: 's', run: () => setFlagMany(list, 'flagged', true) },
     ],
     organize,
+    [single({
+      id: 'more', label: 'Mais', icon: 'more', items: [
+        { id: 'copy-sender', label: 'Copiar endereço do remetente', icon: 'users', disabled: !m.from[0]?.email, run: () => copySender(m) },
+        { id: 'download', label: 'Baixar mensagem (.eml)', icon: 'file', run: () => downloadRaw(m) },
+        { id: 'source', label: 'Ver código-fonte', icon: 'globe', run: () => viewSource(m) },
+      ],
+    })],
   ]
 }
 
@@ -133,7 +185,7 @@ export function messageMenu(about: Summary | Summary[]): MenuEntry[] {
 
 /** The actions of the bar shown over the list while messages are picked: marking and organizing. */
 export function batchBar(list: Summary[]): MenuItem[] {
-  return list.length ? groups(list).slice(2).flat() : []
+  return list.length ? groups(list).slice(2, 4).flat() : []
 }
 
 // ---- a whole folder ----

@@ -363,6 +363,36 @@ await step('ações da pasta: marcar todas como lidas e esvaziar a Lixeira', asy
   if (await page.$$eval('.row', (r) => r.length)) throw new Error('a Lixeira não ficou vazia no servidor')
   await clickText('.nav-item', 'Entrada'); await wait(1200)
 })
+await step('mais ações da mensagem: código-fonte e arquivo .eml', async () => {
+  // a mensagem de teste de XSS, movida antes para a pasta Clientes
+  await clickText('.nav-item', 'Clientes'); await wait(1200)
+  const row = await page.$('.row')
+  if (!row) throw new Error('o passo precisa da mensagem de teste na pasta Clientes')
+  await row.click({ button: 'right' })
+  await page.waitForSelector('.ctx-menu[role="menu"]')
+  await clickText('.ctx-menu [role="menuitem"]', 'Mais')
+  await page.waitForFunction(() => [...document.querySelectorAll('.ctx-menu [role="menuitem"]')].some((e) => e.textContent.includes('Ver código-fonte')), { timeout: 5000 })
+  await shot('18s-submenu-mais')
+  await clickText('.ctx-menu [role="menuitem"]', 'Ver código-fonte')
+  await page.waitForSelector('.dialog.viewer .viewer-text')
+  const seen = await page.$eval('.dialog.viewer .viewer-text', (e) => ({ text: e.textContent, children: e.children.length, focused: document.activeElement === e }))
+  if (!/^Subject: /m.test(seen.text) || !seen.text.includes('<script')) throw new Error('o código-fonte não mostra os cabeçalhos e o HTML original como texto')
+  if (seen.children || (await page.$('.dialog.viewer script, .dialog.viewer img'))) throw new Error('o código-fonte virou marcação na página')
+  if (!seen.focused) throw new Error('o foco não foi para o texto')
+  await shot('18t-codigo-fonte')
+  // o arquivo .eml sai do servidor só como download
+  const eml = await page.evaluate(async () => {
+    const m = /id=(\d+)/.exec(performance.getEntriesByType('resource').map((r) => r.name).filter((n) => n.includes('/api/raw?')).pop() || '')
+    const res = await fetch(`/api/raw?m=Clientes&id=${m ? m[1] : 0}`)
+    return { status: res.status, type: res.headers.get('content-type'), disp: res.headers.get('content-disposition'), csp: res.headers.get('content-security-policy'), sniff: res.headers.get('x-content-type-options') }
+  })
+  if (eml.status !== 200 || eml.type !== 'message/rfc822' || !/^attachment; filename=mensagem-\d+\.eml$/.test(eml.disp || '') || !(eml.csp || '').includes('sandbox') || eml.sniff !== 'nosniff') {
+    throw new Error('o .eml não sai como download protegido: ' + JSON.stringify(eml))
+  }
+  await page.keyboard.press('Escape')
+  if (await page.$('.dialog.viewer')) throw new Error('Esc não fechou o código-fonte')
+  await clickText('.nav-item', 'Entrada'); await wait(1200)
+})
 await step('menu de contexto das pastas: subpasta, renomear e excluir', async () => {
   const says = (text) => page.waitForFunction((t) => [...document.querySelectorAll('.toast')].some((e) => e.textContent.includes(t)), { timeout: 8000 }, text)
   const folder = async (name) => {

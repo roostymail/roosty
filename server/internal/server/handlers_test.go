@@ -117,7 +117,7 @@ func TestAPI_RequiresSession(t *testing.T) {
 	c := newClient(t, ts.URL)
 	cases := []struct{ method, path string }{
 		{"GET", "/api/me"}, {"POST", "/api"}, {"GET", "/api/events"}, {"GET", "/api/attachment?m=INBOX&id=1&part=1"},
-		{"GET", "/api/inline?m=INBOX&id=1&cid=x"}, {"POST", "/api/upload"}, {"PUT", "/api/prefs"}, {"GET", "/img/a/b"},
+		{"GET", "/api/inline?m=INBOX&id=1&cid=x"}, {"GET", "/api/raw?m=INBOX&id=1"}, {"POST", "/api/upload"}, {"PUT", "/api/prefs"}, {"GET", "/img/a/b"},
 	}
 	for _, tc := range cases {
 		if code, _, _ := c.do(tc.method, tc.path, "{}", true); code != http.StatusUnauthorized {

@@ -7,6 +7,7 @@ package server
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"sort"
@@ -793,5 +794,78 @@ func TestIT_MailboxSubfolderRenameAndDelete(t *testing.T) {
 	}
 	if gone(t, cl, "INBOX", "Fica "+token) {
 		t.Error("deleting folders took a message out of the inbox")
+	}
+}
+
+// The message exactly as the mail server has it: always a download, never a
+// page, because its content is whatever the sender wanted.
+func TestIT_RawMessageIsOnlyEverADownload(t *testing.T) {
+	c := setupIT(t)
+	token := itToken()
+	cl := c.login(c.user1, c.pass1)
+	c.deliver(c.user1, "Fonte "+token, "<script>alert(1)</script> corpo "+token)
+	m := waitFor(t, cl, "INBOX", "Fonte "+token)
+	get := func(query string) (*http.Response, string) {
+		t.Helper()
+		resp, err := cl.http.Get(c.base + "/api/raw?" + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, string(b)
+	}
+
+	resp, body := get(fmt.Sprintf("m=INBOX&id=%v", m["id"]))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/raw = %d %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "Subject: Fonte "+token) || !strings.Contains(body, "corpo "+token) {
+		t.Errorf("the raw message is not the message: %.300q", body)
+	}
+	h := resp.Header
+	if ct := h.Get("Content-Type"); ct != "message/rfc822" {
+		t.Errorf("Content-Type = %q, want message/rfc822", ct)
+	}
+	if want := fmt.Sprintf(`attachment; filename=mensagem-%v.eml`, m["id"]); h.Get("Content-Disposition") != want {
+		t.Errorf("Content-Disposition = %q, want %q", h.Get("Content-Disposition"), want)
+	}
+	if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "sandbox") {
+		t.Errorf("Content-Security-Policy = %q, want nothing allowed and a sandbox", csp)
+	}
+	if h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Error("the raw message is served without nosniff")
+	}
+	if cc := h.Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
+	}
+	// reading the source does not mark the message as read
+	if summary(t, cl, "INBOX", m["id"])["unread"] != true {
+		t.Error("downloading the raw message marked it as read")
+	}
+
+	for _, bad := range []string{
+		"m=INBOX", "m=INBOX&id=abc", "m=INBOX&id=0", "m=INBOX&id=-1", "m=INBOX&id=99999999999",
+		fmt.Sprintf("id=%v", m["id"]), fmt.Sprintf("m=INBOX%%0D%%0AA1+DELETE+INBOX&id=%v", m["id"]),
+		fmt.Sprintf("m=Nao+existe+%s&id=%v", token, m["id"]), fmt.Sprintf("m=INBOX&id=%d", noSuchID),
+	} {
+		resp, body := get(bad)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET /api/raw?%s = %d, want 404", bad, resp.StatusCode)
+		}
+		if strings.Contains(body, token) || resp.Header.Get("Content-Type") == "message/rfc822" {
+			t.Errorf("GET /api/raw?%s leaked a message", bad)
+		}
+	}
+	// another account has its own mailbox: the same id there is not this message
+	other := c.login(c.user2, c.pass2)
+	r2, err := other.http.Get(fmt.Sprintf("%s/api/raw?m=INBOX&id=%v", c.base, m["id"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, _ := io.ReadAll(r2.Body)
+	r2.Body.Close()
+	if strings.Contains(string(b2), token) {
+		t.Error("another account could download the message")
 	}
 }

@@ -62,7 +62,7 @@ func TestAPI_NeverStored(t *testing.T) {
 func TestMailContent_NeverPubliclyCached(t *testing.T) {
 	ts, _ := newTestServer(t, "")
 	c := newClient(t, ts.URL)
-	for _, path := range []string{"/api/attachment?m=INBOX&id=1&part=1", "/api/inline?m=INBOX&id=1&cid=x", "/img/a/b"} {
+	for _, path := range []string{"/api/attachment?m=INBOX&id=1&part=1", "/api/inline?m=INBOX&id=1&cid=x", "/api/raw?m=INBOX&id=1", "/img/a/b"} {
 		code, _, h := c.do("GET", path, "", false)
 		cc := h.Get("Cache-Control")
 		if cc == "" || strings.Contains(cc, "public") {

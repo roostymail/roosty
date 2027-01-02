@@ -438,3 +438,9 @@ textarea.mono { font-family: ui-monospace, monospace; font-size: 13px; }
   .shortcuts { grid-template-columns: 1fr; }
   .login-card { padding: 28px 22px 22px; }
 }
+
+/* a text to read in a dialog (the source of a message) */
+.dialog.viewer { width: min(860px, calc(100vw - 32px)); max-width: none; display: flex; flex-direction: column; max-height: calc(100vh - 64px); }
+.viewer-text { flex: 1; min-height: 120px; overflow: auto; margin: 12px 0 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); color: var(--text); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.viewer-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

@@ -111,6 +111,35 @@ func (s *Server) handleInline(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(a.Data())
 }
 
+// handleRaw sends a message exactly as the mail server has it, to be saved as
+// an .eml file or read as source. The bytes are whatever the sender wrote, so
+// they only ever leave as a download: never a type or a disposition a browser
+// would open as a page.
+func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
+	u := current(r)
+	id, err := strconv.ParseUint(r.URL.Query().Get("id"), 10, 32)
+	if err != nil || id == 0 {
+		jsonError(w, http.StatusNotFound, "mensagem não encontrada")
+		return
+	}
+	var raw []byte
+	err = s.pool.Do(u.sessionID, u.creds, func(sess *mail.Session) error {
+		var e error
+		raw, _, e = sess.Raw(r.URL.Query().Get("m"), uint32(id)) // #nosec G115 -- ParseUint above was asked for 32 bits
+		return e
+	})
+	if err != nil {
+		jsonError(w, http.StatusNotFound, "mensagem não encontrada")
+		return
+	}
+	w.Header().Set("Content-Type", "message/rfc822")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fmt.Sprintf("mensagem-%d.eml", id)}))
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("Cache-Control", "private, no-store")
+	// #nosec G705 -- sent as a download (attachment, message/rfc822, nosniff, sandboxed): the browser never renders it
+	_, _ = w.Write(raw)
+}
+
 // ---------- uploads ----------
 
 type uploadMeta struct {
