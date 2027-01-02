@@ -7,7 +7,7 @@ import { allBoxes, bodyOf, summary } from '../../test/data'
 import { fakeServer, settle, type FakeServer } from '../../test/server'
 import { batchBar, folderMenu, folderNameProblem, messageMenu, menuTitle, moveToFolder } from './actions'
 import { composer, setComposer } from './Composer'
-import { clearPicked, canUndo, forgetUndo, mailboxes, messages, selected, total, setBody, setMailboxes, setMessages, setSelected, setTotal, setView } from './store'
+import { clearPicked, canUndo, forgetUndo, mailboxes, messages, selected, total, view, setBody, setMailboxes, setMessages, setSelected, setTotal, setView } from './store'
 
 const labels = (entries: MenuEntry[]) => entries.map((e) => (e === 'separator' ? '—' : e.label))
 const pick = (entries: MenuEntry[], label: string) => {
@@ -413,7 +413,7 @@ describe('folderMenu', () => {
 
   it.each([
     ['INBOX', ['Marcar todas como lidas']],
-    ['Projetos', ['Marcar todas como lidas']],
+    ['Projetos', ['Marcar todas como lidas', '—', 'Nova subpasta…', 'Renomear…', '—', 'Excluir pasta…']],
     ['Sent', ['Marcar todas como lidas']],
     ['Trash', ['Marcar todas como lidas', '—', 'Esvaziar Lixeira']],
     ['Junk', ['Marcar todas como lidas', '—', 'Esvaziar Spam']],
@@ -566,6 +566,208 @@ describe('folderMenu', () => {
     expect(told()).toEqual([['só a Lixeira e o Spam podem ser esvaziados', 'error']])
     expect(box('Trash').total).toBe(1)
     expect(srv.argsOf('Email/query')).toHaveLength(1)
+    expect(srv.argsOf('Mailbox/get')).toHaveLength(1)
+  })
+})
+
+describe('folderMenu: folders of the user', () => {
+  const box = (id: string) => mailboxes().find((b) => b.id === id)!
+  const told = () => toasts().map((t) => [t.text, t.kind])
+  const nested = () => [...allBoxes(), { id: 'Projetos/2026', name: '2026', parent: 'Projetos', total: 4, unread: 1 }]
+  const choose = (id: string, label: string) => pick(folderMenu(box(id)), label).run!() as unknown as Promise<void>
+  const field = () => screen.getByRole('textbox') as HTMLInputElement
+  const answer = async (value: string, button: string) => {
+    fireEvent.input(field(), { target: { value } })
+    fireEvent.click(screen.getByRole('button', { name: button }))
+  }
+  beforeEach(() => {
+    render(() => <Dialogs />)
+    srv.on('Mailbox/create', () => ({ ok: true }))
+    srv.on('Mailbox/rename', (a) => ({ ok: true, id: a.name }))
+    srv.on('Mailbox/delete', () => ({ ok: true }))
+    srv.on('Email/query', () => ({ ids: [], total: 0 }))
+    srv.on('Email/get', () => ({ list: [] }))
+  })
+
+  it('a folder with folders inside cannot be deleted, and says why', () => {
+    setMailboxes(nested())
+    const del = pick(folderMenu(box('Projetos')), 'Excluir pasta…')
+    expect([del.disabled, del.hint, del.danger]).toEqual([true, 'Exclua as subpastas antes', true])
+    const inner = pick(folderMenu(box('Projetos/2026')), 'Excluir pasta…')
+    expect([inner.disabled, inner.hint]).toEqual([false, undefined])
+  })
+
+  it('creates a folder inside the one chosen', async () => {
+    const going = choose('Projetos', 'Nova subpasta…')
+    const dialog = await screen.findByRole('dialog', { name: 'Nova subpasta' })
+    expect(dialog.textContent).toContain('Dentro de “Projetos”')
+    await answer(' Notas ', 'Criar')
+    await going
+    await settle()
+    expect(srv.argsOf('Mailbox/create')).toEqual([{ name: 'Notas', parent: 'Projetos' }])
+    expect(srv.argsOf('Mailbox/get')).toHaveLength(1)
+    expect(told()).toEqual([['Pasta criada', 'info']])
+  })
+
+  it('checks the name of the new folder before asking the server', async () => {
+    const going = choose('Projetos', 'Nova subpasta…')
+    await screen.findByRole('dialog')
+    await answer('a'.repeat(101), 'Criar')
+    expect(screen.getByRole('alert').textContent).toBe('O nome pode ter no máximo 100 caracteres.')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    await going
+    expect(srv.argsOf('Mailbox/create')).toEqual([])
+    expect(told()).toEqual([])
+  })
+
+  it('says what the server said when the folder cannot be created', async () => {
+    srv.on('Mailbox/create', () => { throw new Error('este servidor de email não aceita subpastas') })
+    const going = choose('Projetos', 'Nova subpasta…')
+    await screen.findByRole('dialog')
+    await answer('Notas', 'Criar')
+    await going
+    await settle()
+    expect(told()).toEqual([['este servidor de email não aceita subpastas', 'error']])
+  })
+
+  it('renames a folder, starting from the name it has', async () => {
+    const going = choose('Projetos', 'Renomear…')
+    await screen.findByRole('dialog', { name: 'Renomear pasta' })
+    expect(field().value).toBe('Projetos')
+    await answer('Obras', 'Renomear')
+    await going
+    await settle()
+    expect(srv.argsOf('Mailbox/rename')).toEqual([{ mailbox: 'Projetos', name: 'Obras' }])
+    expect(srv.argsOf('Mailbox/get')).toHaveLength(1)
+    expect(told()).toEqual([['Pasta renomeada', 'info']])
+    expect(view().mailbox).toBe('INBOX') // the open folder was another: it stays
+  })
+
+  it('asks the server for nothing when the name is the same, or the user gives up', async () => {
+    let going = choose('Projetos', 'Renomear…')
+    await screen.findByRole('dialog')
+    await answer('Projetos', 'Renomear')
+    await going
+    going = choose('Projetos', 'Renomear…')
+    await screen.findByRole('dialog')
+    await answer('Obras', 'Cancelar')
+    await going
+    await settle()
+    expect(srv.argsOf('Mailbox/rename')).toEqual([])
+    expect(told()).toEqual([])
+  })
+
+  it('a renamed folder that is open stays open, under its new name', async () => {
+    setView({ mailbox: 'Projetos', title: 'Projetos' })
+    const going = choose('Projetos', 'Renomear…')
+    await screen.findByRole('dialog')
+    await answer('Obras', 'Renomear')
+    await going
+    await settle()
+    expect(view()).toEqual({ mailbox: 'Obras', title: 'Obras' })
+    expect(srv.argsOf('Email/query')).toEqual([expect.objectContaining({ mailbox: 'Obras' })])
+  })
+
+  it('a folder inside the renamed one stays open too: its id changes with the one above', async () => {
+    setMailboxes(nested())
+    srv.on('Mailbox/rename', () => ({ ok: true, id: 'Obras' }))
+    setView({ mailbox: 'Projetos/2026', title: '2026' })
+    const going = choose('Projetos', 'Renomear…')
+    await screen.findByRole('dialog')
+    await answer('Obras', 'Renomear')
+    await going
+    await settle()
+    expect(view()).toEqual({ mailbox: 'Obras/2026', title: '2026' })
+  })
+
+  it.each([
+    ['no id', { ok: true }],
+    ['an id that is not text', { ok: true, id: 7 }],
+    ['an empty id', { ok: true, id: '' }],
+  ])('goes to the inbox when the answer of the rename has %s', async (_why, res) => {
+    srv.on('Mailbox/rename', () => res)
+    setView({ mailbox: 'Projetos', title: 'Projetos' })
+    const going = choose('Projetos', 'Renomear…')
+    await screen.findByRole('dialog')
+    await answer('Obras', 'Renomear')
+    await going
+    await settle()
+    expect(view()).toEqual({ mailbox: 'INBOX', title: 'Entrada' })
+    expect(told()).toEqual([['Pasta renomeada', 'info']])
+  })
+
+  it('says so when the rename fails, and the folder stays as it was', async () => {
+    srv.on('Mailbox/rename', () => { throw new Error('já existe uma pasta com esse nome') })
+    setView({ mailbox: 'Projetos', title: 'Projetos' })
+    const going = choose('Projetos', 'Renomear…')
+    await screen.findByRole('dialog')
+    await answer('Arquivo', 'Renomear')
+    await going
+    await settle()
+    expect(told()).toEqual([['já existe uma pasta com esse nome', 'error']])
+    expect(view().mailbox).toBe('Projetos')
+  })
+
+  it('deletes a folder only after a yes that says what will be lost', async () => {
+    setMailboxes(nested())
+    const going = choose('Projetos/2026', 'Excluir pasta…')
+    const dialog = await screen.findByRole('dialog', { name: 'Excluir a pasta “2026”?' })
+    expect(dialog.textContent).toContain('A pasta e as 4 mensagens dentro dela serão apagadas para sempre. Não dá para desfazer.')
+    expect(srv.argsOf('Mailbox/delete')).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }))
+    await going
+    await settle()
+    expect(srv.argsOf('Mailbox/delete')).toEqual([{ mailbox: 'Projetos/2026' }])
+    expect(srv.argsOf('Mailbox/get')).toHaveLength(1)
+    expect(told()).toEqual([['Pasta excluída', 'info']])
+    expect(view().mailbox).toBe('INBOX')
+    expect(srv.argsOf('Email/query')).toEqual([]) // the open folder was another: its list is not read again
+  })
+
+  it.each([
+    [1, 'A pasta e a mensagem dentro dela serão apagadas para sempre.'],
+    [0, 'A pasta está vazia e será apagada.'],
+  ])('with %i messages the question says: %s', async (n, text) => {
+    setMailboxes(allBoxes().map((b) => (b.id === 'Projetos' ? { ...b, total: n } : b)))
+    choose('Projetos', 'Excluir pasta…')
+    expect((await screen.findByRole('dialog')).textContent).toContain(text)
+  })
+
+  it('deletes nothing on a no', async () => {
+    const going = choose('Projetos', 'Excluir pasta…')
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    await going
+    await settle()
+    expect(srv.argsOf('Mailbox/delete')).toEqual([])
+    expect(told()).toEqual([])
+  })
+
+  it('leaves a deleted folder that was open, for the inbox, and keeps nothing to undo there', async () => {
+    srv.on('Email/set', (a) => ({ ok: true, moved: { mailbox: 'Projetos', ids: a.ids } }))
+    await pick(messageMenu(messages()[0]), 'Arquivar').run!()
+    await settle()
+    expect(canUndo()).toBe(true)
+    setView({ mailbox: 'Projetos', title: 'Projetos' })
+    const going = choose('Projetos', 'Excluir pasta…')
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }))
+    await going
+    await settle()
+    expect(view()).toEqual({ mailbox: 'INBOX', title: 'Entrada' })
+    expect(canUndo()).toBe(false)
+  })
+
+  it('says so when the delete fails, and stays where it was', async () => {
+    srv.on('Mailbox/delete', () => { throw new Error('a pasta tem subpastas: exclua as subpastas antes') })
+    setView({ mailbox: 'Projetos', title: 'Projetos' })
+    const going = choose('Projetos', 'Excluir pasta…')
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }))
+    await going
+    await settle()
+    expect(told()).toEqual([['a pasta tem subpastas: exclua as subpastas antes', 'error']])
+    expect(view().mailbox).toBe('Projetos')
     expect(srv.argsOf('Mailbox/get')).toHaveLength(1)
   })
 })

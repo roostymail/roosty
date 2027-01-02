@@ -363,6 +363,59 @@ await step('ações da pasta: marcar todas como lidas e esvaziar a Lixeira', asy
   if (await page.$$eval('.row', (r) => r.length)) throw new Error('a Lixeira não ficou vazia no servidor')
   await clickText('.nav-item', 'Entrada'); await wait(1200)
 })
+await step('menu de contexto das pastas: subpasta, renomear e excluir', async () => {
+  const says = (text) => page.waitForFunction((t) => [...document.querySelectorAll('.toast')].some((e) => e.textContent.includes(t)), { timeout: 8000 }, text)
+  const folder = async (name) => {
+    for (const el of await page.$$('.sidebar .nav-item')) if ((await el.evaluate((e) => e.querySelector('.grow')?.textContent)) === name) return el
+    return null
+  }
+  const listed = (name, yes = true) => page.waitForFunction((n, yes) => [...document.querySelectorAll('.sidebar .nav-item .grow')].some((e) => e.textContent === n) === yes, { timeout: 8000 }, name, yes)
+  const menuOf = async (name) => { await (await folder(name)).click({ button: 'right' }); await page.waitForSelector('.ctx-menu[role="menu"]') }
+  const typeName = async (text) => {
+    await page.waitForSelector('.modal.dialog input')
+    await page.$eval('.modal.dialog input', (el) => el.select())
+    await page.keyboard.type(text)
+    await page.keyboard.press('Enter')
+  }
+  // uma pasta do sistema não pode ser renomeada nem excluída
+  await menuOf('Arquivo')
+  const system = await page.$$eval('.ctx-menu .ctx-label', (l) => l.map((e) => e.textContent))
+  if (system.some((t) => t.includes('Renomear') || t.includes('Excluir pasta'))) throw new Error(`pasta do sistema oferece: ${system.join(', ')}`)
+  await page.keyboard.press('Escape')
+  // subpasta dentro de uma pasta criada antes
+  await menuOf('Clientes')
+  await shot('18p-menu-da-pasta')
+  await clickText('.ctx-menu [role="menuitem"]', 'Nova subpasta')
+  await typeName('Ativos')
+  await says('Pasta criada'); await listed('Ativos')
+  // com subpasta, a pasta de cima não pode ser excluída
+  await menuOf('Clientes')
+  const del = await page.$$eval('.ctx-menu [role="menuitem"]', (l) => l.filter((e) => e.textContent.includes('Excluir pasta')).map((e) => e.getAttribute('aria-disabled')))
+  if (del[0] !== 'true') throw new Error('"Excluir pasta" deveria estar desativado numa pasta com subpastas')
+  await page.keyboard.press('Escape')
+  // renomear a pasta aberta: ela continua aberta com o nome novo, e a subpasta vai junto
+  await (await folder('Clientes')).click(); await wait(1000)
+  await menuOf('Clientes')
+  await clickText('.ctx-menu [role="menuitem"]', 'Renomear')
+  await typeName('Contas')
+  await says('Pasta renomeada'); await listed('Contas'); await listed('Clientes', false); await listed('Ativos')
+  await page.waitForFunction(() => document.querySelector('.list-head h2')?.textContent === 'Contas', { timeout: 8000 })
+  await shot('18q-pasta-renomeada')
+  // excluir a subpasta e depois a pasta aberta: volta para a Entrada
+  await menuOf('Ativos')
+  await clickText('.ctx-menu [role="menuitem"]', 'Excluir pasta')
+  await page.waitForSelector('.modal.dialog')
+  await clickText('.modal.dialog button', 'Excluir')
+  await says('Pasta excluída'); await listed('Ativos', false)
+  await wait(400)
+  await menuOf('Contas')
+  await clickText('.ctx-menu [role="menuitem"]', 'Excluir pasta')
+  await page.waitForSelector('.modal.dialog')
+  await shot('18r-excluir-pasta')
+  await clickText('.modal.dialog button', 'Excluir')
+  await listed('Contas', false)
+  await page.waitForFunction(() => document.querySelector('.list-head h2')?.textContent === 'Entrada', { timeout: 8000 })
+})
 await step('configurações: temas', async () => {
   await page.click('.account'); await wait(200)
   await clickText('.menu-item', 'Configurações'); await wait(500)

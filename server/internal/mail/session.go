@@ -27,6 +27,8 @@ type Mailbox struct {
 	Parent string `json:"parent,omitempty"`
 	Total  uint32 `json:"total"`
 	Unread uint32 `json:"unread"`
+	// delim separates the levels of the name on this server; 0 when it has none.
+	delim rune
 }
 
 type Address struct {
@@ -144,7 +146,7 @@ func (s *Session) Mailboxes() ([]Mailbox, error) {
 				seenRole[role] = true
 			}
 		}
-		mb := Mailbox{ID: name, Name: display, Role: role, Parent: parent}
+		mb := Mailbox{ID: name, Name: display, Role: role, Parent: parent, delim: l.Delim}
 		st := l.Status
 		if st == nil {
 			if d, err := s.c.Status(name, &imap.StatusOptions{NumMessages: true, NumUnseen: true}).Wait(); err == nil {
@@ -631,6 +633,133 @@ func (s *Session) CreateMailbox(name string) error {
 		return err
 	}
 	return s.c.Create(name, nil).Wait()
+}
+
+// Refusals of the folder actions, in words for the user.
+var (
+	ErrNoMailbox     = errors.New("pasta não encontrada")
+	ErrSystemMailbox = errors.New("as pastas do sistema não podem ser renomeadas nem excluídas")
+	ErrMailboxExists = errors.New("já existe uma pasta com esse nome")
+	ErrHasChildren   = errors.New("a pasta tem subpastas: exclua as subpastas antes")
+	ErrNoHierarchy   = errors.New("este servidor de email não aceita subpastas")
+)
+
+// childID is the full name of a folder called name inside parent (or at the
+// top, with no parent) on a server that separates levels with delim. The name
+// is one level: it cannot hold the separator.
+func childID(parent string, delim rune, name string) (string, error) {
+	if err := ValidNewMailbox(name); err != nil {
+		return "", err
+	}
+	if delim != 0 && strings.ContainsRune(name, delim) {
+		return "", errMailbox
+	}
+	if parent == "" {
+		return name, nil
+	}
+	if delim == 0 {
+		return "", ErrNoHierarchy
+	}
+	id := parent + string(delim) + name
+	if err := ValidMailbox(id); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// find looks a mailbox up in the server's own list, which is also returned.
+func (s *Session) find(mailbox string) (Mailbox, []Mailbox, error) {
+	if err := ValidMailbox(mailbox); err != nil {
+		return Mailbox{}, nil, err
+	}
+	boxes, err := s.Mailboxes()
+	if err != nil {
+		return Mailbox{}, nil, err
+	}
+	for _, b := range boxes {
+		if b.ID == mailbox {
+			return b, boxes, nil
+		}
+	}
+	return Mailbox{}, nil, ErrNoMailbox
+}
+
+// leave makes sure no folder that is about to change is the selected one.
+func (s *Session) leave() error {
+	if s.conn.selected == "" || s.conn.selected == "INBOX" {
+		return nil
+	}
+	return s.selectBox("INBOX")
+}
+
+// CreateChild creates a folder inside another and answers with its full name.
+func (s *Session) CreateChild(parent, name string) (string, error) {
+	if err := ValidNewMailbox(name); err != nil {
+		return "", err
+	}
+	p, _, err := s.find(parent)
+	if err != nil {
+		return "", err
+	}
+	id, err := childID(p.ID, p.delim, name)
+	if err != nil {
+		return "", err
+	}
+	return id, s.c.Create(id, nil).Wait()
+}
+
+// RenameMailbox gives a folder of the user another name, in the same place,
+// and answers with its new full name. Messages and folders inside go along.
+// INBOX and the folders with a role (Sent, Trash...) are refused.
+func (s *Session) RenameMailbox(mailbox, name string) (string, error) {
+	if err := ValidNewMailbox(name); err != nil {
+		return "", err
+	}
+	b, boxes, err := s.find(mailbox)
+	if err != nil {
+		return "", err
+	}
+	if b.Role != "" {
+		return "", ErrSystemMailbox
+	}
+	id, err := childID(b.Parent, b.delim, name)
+	if err != nil {
+		return "", err
+	}
+	if id == b.ID {
+		return id, nil
+	}
+	for _, o := range boxes {
+		if o.ID == id {
+			return "", ErrMailboxExists
+		}
+	}
+	if err := s.leave(); err != nil {
+		return "", err
+	}
+	return id, s.c.Rename(b.ID, id, nil).Wait()
+}
+
+// DeleteMailbox deletes a folder of the user, with the messages in it, for
+// good. INBOX, the folders with a role and a folder that has folders inside
+// are refused.
+func (s *Session) DeleteMailbox(mailbox string) error {
+	b, boxes, err := s.find(mailbox)
+	if err != nil {
+		return err
+	}
+	if b.Role != "" {
+		return ErrSystemMailbox
+	}
+	for _, o := range boxes {
+		if o.Parent == b.ID {
+			return ErrHasChildren
+		}
+	}
+	if err := s.leave(); err != nil {
+		return err
+	}
+	return s.c.Delete(b.ID).Wait()
 }
 
 // Closed reports whether the underlying connection dropped.

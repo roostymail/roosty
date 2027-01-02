@@ -1,9 +1,9 @@
-import { askChoice, askConfirm } from '../../components/Dialog'
+import { askChoice, askConfirm, askText } from '../../components/Dialog'
 import type { MenuEntry, MenuItem } from '../../components/Menu'
 import { batch, type Mailbox, type Summary } from '../../lib/api'
 import { toast } from '../../lib/state'
 import { openComposer } from './Composer'
-import { body, emptyMailbox, loadMailboxes, mailboxes, markAllRead, moveMany, openMessage, ROLE_ICON, ROLE_LABEL, selected, setFlagMany } from './store'
+import { body, emptyMailbox, forgetUndo, loadMailboxes, mailboxes, markAllRead, moveMany, openMessage, openView, ROLE_ICON, ROLE_LABEL, selected, setFlagMany, view } from './store'
 
 // What can be done with messages, one or several, and the menu that offers
 // it. The rules by folder are in section 6 of the backlog: each folder shows
@@ -150,7 +150,69 @@ async function emptyFolder(box: Mailbox) {
   if (yes) await emptyMailbox(box.id, trash ? 'Lixeira esvaziada' : 'Spam esvaziado')
 }
 
-/** What can be done with a folder as a whole. Only the Trash and the Spam folder can be emptied, and the server refuses any other. */
+const toInboxView = () => openView({ mailbox: mailboxes().find((b) => b.role === 'inbox')?.id ?? 'INBOX', title: ROLE_LABEL.inbox })
+
+/** Whether a folder is the one given or is inside it, at any depth. */
+function within(id: string, top: string) {
+  for (let at = mailboxes().find((b) => b.id === id); at; at = mailboxes().find((b) => b.id === at!.parent)) {
+    if (at.id === top) return true
+    if (!at.parent) return false
+  }
+  return false
+}
+
+async function newSubfolder(box: Mailbox) {
+  const name = await askText({ title: 'Nova subpasta', label: `Dentro de “${box.name}”`, confirm: 'Criar', validate: folderNameProblem })
+  if (!name) return
+  try {
+    await batch([['Mailbox/create', { name, parent: box.id }, 'c']])
+    toast('Pasta criada')
+  } catch (e) {
+    toast((e as Error).message, 'error')
+  }
+  loadMailboxes()
+}
+
+async function renameFolder(box: Mailbox) {
+  const name = await askText({ title: 'Renomear pasta', label: 'Nome da pasta', value: box.name, confirm: 'Renomear', validate: folderNameProblem })
+  if (!name || name === box.name) return
+  const open = view()
+  const affected = within(open.mailbox, box.id) // before the list changes
+  try {
+    const r = await batch([['Mailbox/rename', { mailbox: box.id, name }, 'n']])
+    toast('Pasta renomeada')
+    if (affected) {
+      // The open folder has another id now: its own, or the one above it, changed.
+      const id = (r.n as { id?: unknown } | null)?.id
+      if (typeof id !== 'string' || !id) toInboxView()
+      else openView(open.mailbox === box.id ? { mailbox: id, title: name } : { ...open, mailbox: id + open.mailbox.slice(box.id.length) })
+    }
+  } catch (e) {
+    toast((e as Error).message, 'error')
+  }
+  loadMailboxes()
+}
+
+async function deleteFolder(box: Mailbox) {
+  const lost = box.total === 0 ? 'A pasta está vazia e será apagada.'
+    : `A pasta e ${box.total === 1 ? 'a mensagem' : `as ${box.total} mensagens`} dentro dela serão apagadas para sempre.`
+  const yes = await askConfirm({ title: `Excluir a pasta “${box.name}”?`, message: `${lost} Não dá para desfazer.`, confirm: 'Excluir', danger: true })
+  if (!yes) return
+  forgetUndo() // what could be undone may have this folder as its way back
+  try {
+    await batch([['Mailbox/delete', { mailbox: box.id }, 'd']])
+    toast('Pasta excluída')
+    if (view().mailbox === box.id) toInboxView()
+  } catch (e) {
+    toast((e as Error).message, 'error')
+  }
+  loadMailboxes()
+}
+
+/**
+ * What can be done with a folder as a whole. Only the Trash and the Spam folder can be emptied, and only
+ * folders made by the user can be renamed, deleted or given folders inside. The server refuses the rest.
+ */
 export function folderMenu(box: Mailbox): MenuEntry[] {
   const entries: MenuEntry[] = [
     { id: 'read-all', label: 'Marcar todas como lidas', icon: 'mailOpen', disabled: !box.unread, run: () => markAllRead(box.id) },
@@ -159,6 +221,19 @@ export function folderMenu(box: Mailbox): MenuEntry[] {
     entries.push('separator', {
       id: 'empty', label: `Esvaziar ${ROLE_LABEL[box.role]}`, icon: 'trash', danger: true, disabled: !box.total, run: () => emptyFolder(box),
     })
+  }
+  if (!box.role) {
+    const parent = mailboxes().some((b) => b.parent === box.id)
+    entries.push(
+      'separator',
+      { id: 'subfolder', label: 'Nova subpasta…', icon: 'folder', run: () => newSubfolder(box) },
+      { id: 'rename', label: 'Renomear…', icon: 'pencil', run: () => renameFolder(box) },
+      'separator',
+      {
+        id: 'delete', label: 'Excluir pasta…', icon: 'trash', danger: true,
+        disabled: parent, hint: parent ? 'Exclua as subpastas antes' : undefined, run: () => deleteFolder(box),
+      },
+    )
   }
   return entries
 }
