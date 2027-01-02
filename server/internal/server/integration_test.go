@@ -9,6 +9,7 @@
 package server
 
 import (
+	"crypto/rand"
 	"reflect"
 	"bufio"
 	"bytes"
@@ -119,6 +120,21 @@ func setupIT(t *testing.T) *itCtx {
 	t.Cleanup(srv.Close) // or the mail server's per-user connection limit fills up across tests
 	ctx.base, ctx.srv = ts.URL, srv
 	return ctx
+}
+
+// itToken returns a random word to tell one test's messages from another's.
+// Letters only: mail servers with full-text search (Dovecot) split words at
+// "-" and "_" and do not find the one-character pieces that can result.
+func itToken() string {
+	const letters = "abcdefghijklmnopqrstuvwxyz"
+	raw := make([]byte, 12)
+	if _, err := rand.Read(raw); err != nil {
+		panic(err)
+	}
+	for i, b := range raw {
+		raw[i] = letters[int(b)%len(letters)]
+	}
+	return "tok" + string(raw)
 }
 
 // deliver puts a message straight into a mailbox, through SMTP when the
@@ -247,7 +263,7 @@ func TestIT_MailboxesHaveInbox(t *testing.T) {
 
 func TestIT_ReceiveReadFlagMoveDelete(t *testing.T) {
 	c := setupIT(t)
-	token := "tok" + secure.Token(6)
+	token := itToken()
 	c.deliver(c.user1, "Assunto "+token, "Corpo com acentuação: ção ã é "+token)
 	cl := c.login(c.user1, c.pass1)
 
@@ -290,7 +306,7 @@ func TestIT_ReceiveReadFlagMoveDelete(t *testing.T) {
 
 func TestIT_SanitizedHTMLAndTrackers(t *testing.T) {
 	c := setupIT(t)
-	token := "tok" + secure.Token(6)
+	token := itToken()
 	html := `<p>` + token + `</p><script>alert(1)</script><img src=x onerror=alert(1)><img src="https://cdn.example/a.png" width="200"><img src="https://t.example/p.gif" width="1" height="1"><svg onload=alert(1)></svg><a href="javascript:alert(1)">x</a>`
 	c.deliver(c.user1, "HTML "+token, html, "Content-Type: text/html; charset=utf-8")
 	cl := c.login(c.user1, c.pass1)
@@ -314,7 +330,7 @@ func TestIT_SanitizedHTMLAndTrackers(t *testing.T) {
 func TestIT_SendWithAttachmentBetweenAccounts(t *testing.T) {
 	c := setupIT(t)
 	c.needSMTP()
-	token := "tok" + secure.Token(6)
+	token := itToken()
 	g := c.login(c.user1, c.pass1)
 
 	// upload
@@ -394,7 +410,7 @@ func TestIT_RealtimeEvent(t *testing.T) {
 
 func TestIT_DraftSaved(t *testing.T) {
 	c := setupIT(t)
-	token := "tok" + secure.Token(6)
+	token := itToken()
 	cl := c.login(c.user1, c.pass1)
 	apiCall(t, cl, "Email/saveDraft", fmt.Sprintf(`{"subject":"Rascunho %s","html":"<p>texto</p>"}`, token))
 	if d := waitFor(t, cl, boxByRole(t, cl, "drafts"), token); d == nil {
@@ -560,7 +576,7 @@ func TestIT_LogsHaveNoSecrets(t *testing.T) {
 // to view it, it leaves the server as a plain download with a neutral type.
 func TestIT_DangerousAttachmentIsNeverShownInline(t *testing.T) {
 	c := setupIT(t)
-	token := "tok" + secure.Token(6)
+	token := itToken()
 	cl := c.login(c.user1, c.pass1)
 	c.deliver(c.user1, "Fatura "+token, "", "MIME-Version: 1.0", `Content-Type: multipart/mixed; boundary="b"`+"\r\n\r\n"+
 		"--b\r\nContent-Type: text/plain\r\n\r\nsegue\r\n"+
@@ -599,7 +615,7 @@ func TestIT_DangerousAttachmentIsNeverShownInline(t *testing.T) {
 // from the mail server, and the session keeps working.
 func TestIT_OversizedMessageIsRefusedBeforeDownload(t *testing.T) {
 	c := setupIT(t)
-	token := "tok" + secure.Token(6)
+	token := itToken()
 	cl := c.login(c.user1, c.pass1)
 	c.deliver(c.user1, "Pequena "+token, "cabe no limite")
 	c.deliver(c.user1, "Enorme "+token, strings.Repeat("0123456789 abcdefghij klmnopqrst\r\n", 400)) // ~14 KB
@@ -626,7 +642,7 @@ func TestIT_OversizedMessageIsRefusedBeforeDownload(t *testing.T) {
 // and tells the interface that something was left out.
 func TestIT_PartBombOpensTruncated(t *testing.T) {
 	c := setupIT(t)
-	token := "tok" + secure.Token(6)
+	token := itToken()
 	cl := c.login(c.user1, c.pass1)
 	var parts strings.Builder
 	parts.WriteString("--b\r\nContent-Type: text/plain\r\n\r\ncorpo visivel\r\n")
@@ -664,7 +680,7 @@ func TestIT_CloseReleasesMailConnections(t *testing.T) {
 // the message list and in the opened message.
 func TestIT_DeceptiveSenderIsMarked(t *testing.T) {
 	c := setupIT(t)
-	token := "tok" + secure.Token(6)
+	token := itToken()
 	cl := c.login(c.user1, c.pass1)
 	c.deliver(c.user1, "Enganoso "+token, "corpo", `From: "seguranca@banco.example" <aviso@xn--bnco-53d.example>`)
 	c.deliver(c.user1, "Honesto "+token, "corpo")
