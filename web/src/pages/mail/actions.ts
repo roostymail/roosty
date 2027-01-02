@@ -4,7 +4,7 @@ import { batch, type Mailbox, type Summary } from '../../lib/api'
 import { rawHref } from '../../lib/attachments'
 import { toast } from '../../lib/state'
 import { openComposer } from './Composer'
-import { body, emptyMailbox, forgetUndo, loadMailboxes, mailboxes, markAllRead, moveMany, openMessage, openView, ROLE_ICON, ROLE_LABEL, selected, setFlagMany, view } from './store'
+import { body, emptyMailbox, forgetUndo, frameDrawn, loadMailboxes, mailboxes, markAllRead, moveMany, openMessage, openView, ROLE_ICON, ROLE_LABEL, selected, setFlagMany, view } from './store'
 
 // What can be done with messages, one or several, and the menu that offers
 // it. The rules by folder are in section 6 of the backlog: each folder shows
@@ -122,6 +122,19 @@ async function viewSource(m: Summary) {
   })
 }
 
+const PRINT_WAIT = 3000 // ms: how long printing waits for the reader to draw the message
+
+/** Prints a message: opens it if it is not the open one, and waits for the reader to have it on the screen. The print styles leave only the message on the page. */
+async function printMessage(m: Summary) {
+  if (selected()?.id !== m.id || !body()) await openMessage(m)
+  if (selected()?.id !== m.id || !body()) return // it did not open, or the user went somewhere else
+  if (document.querySelector('.mail-frame')) {
+    const until = Date.now() + PRINT_WAIT
+    while (!frameDrawn() && Date.now() < until) await new Promise((r) => setTimeout(r, 50))
+  }
+  window.print()
+}
+
 /** Shown at the top of the menu when it is about more than one message. */
 export const menuTitle = (list: Summary[]) => (list.length > 1 ? `${list.length} mensagens` : undefined)
 
@@ -171,6 +184,7 @@ function groups(list: Summary[]): MenuItem[][] {
         { id: 'copy-sender', label: 'Copiar endereço do remetente', icon: 'users', disabled: !m.from[0]?.email, run: () => copySender(m) },
         { id: 'download', label: 'Baixar mensagem (.eml)', icon: 'file', run: () => downloadRaw(m) },
         { id: 'source', label: 'Ver código-fonte', icon: 'globe', run: () => viewSource(m) },
+        { id: 'print', label: 'Imprimir', icon: 'printer', run: () => printMessage(m) },
       ],
     })],
   ]

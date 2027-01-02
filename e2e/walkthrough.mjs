@@ -393,6 +393,47 @@ await step('mais ações da mensagem: código-fonte e arquivo .eml', async () =>
   if (await page.$('.dialog.viewer')) throw new Error('Esc não fechou o código-fonte')
   await clickText('.nav-item', 'Entrada'); await wait(1200)
 })
+await step('imprimir uma mensagem', async () => {
+  // a impressão de verdade abriria a janela do sistema: aqui ela só é contada, com o que havia na tela na hora
+  await page.evaluate(() => {
+    window.__prints = []
+    window.print = () => {
+      const f = document.querySelector('.mail-frame')
+      window.__prints.push({ subject: document.querySelector('.reader .subject')?.textContent || '', body: f?.contentDocument?.body?.textContent || '', height: f?.offsetHeight || 0 })
+    }
+  })
+  let target
+  for (const r of await page.$$('.row')) if ((await r.evaluate((e) => e.textContent)).includes('Ana Ribeiro')) target = r
+  if (!target) throw new Error('o passo precisa da mensagem de Ana Ribeiro na Entrada')
+  if (await page.$('.reader .subject')) throw new Error('o passo começa sem mensagem aberta')
+  await target.click({ button: 'right' })
+  await page.waitForSelector('.ctx-menu[role="menu"]')
+  await clickText('.ctx-menu [role="menuitem"]', 'Mais')
+  await page.waitForFunction(() => [...document.querySelectorAll('.ctx-menu [role="menuitem"]')].some((e) => e.textContent.includes('Imprimir')), { timeout: 5000 })
+  await clickText('.ctx-menu [role="menuitem"]', 'Imprimir')
+  await page.waitForFunction(() => window.__prints.length === 1, { timeout: 8000 })
+  const printed = (await page.evaluate(() => window.__prints))[0]
+  if (!printed.subject.includes('proposta do redesign') || !printed.body.includes('Fechado') || printed.height < 40) {
+    throw new Error('imprimiu antes de a mensagem estar na tela: ' + JSON.stringify(printed))
+  }
+  // no papel: só a mensagem, em preto no branco, do tamanho que precisar
+  await page.emulateMediaType('print')
+  const paper = await page.evaluate(() => {
+    const shown = (sel) => [...document.querySelectorAll(sel)].some((e) => getComputedStyle(e).display !== 'none' && e.getClientRects().length)
+    const scroll = getComputedStyle(document.querySelector('.reader-scroll'))
+    return {
+      chrome: ['.topbar', '.sidebar', '.list', '.reader-bar', '.quick-reply', '.toasts'].filter(shown),
+      reader: shown('.reader .subject') && shown('.mail-frame') && shown('.sender'),
+      overflow: scroll.overflowY, background: getComputedStyle(document.body).backgroundColor,
+    }
+  })
+  await shot('18u-impressao')
+  await page.emulateMediaType('screen')
+  if (paper.chrome.length) throw new Error('vai para o papel o que não é da mensagem: ' + paper.chrome.join(', '))
+  if (!paper.reader) throw new Error('a mensagem não aparece na impressão')
+  if (paper.overflow !== 'visible' || paper.background !== 'rgb(255, 255, 255)') throw new Error('impressão cortada ou com fundo: ' + JSON.stringify(paper))
+  await page.keyboard.press('Escape'); await wait(300)
+})
 await step('menu de contexto das pastas: subpasta, renomear e excluir', async () => {
   const says = (text) => page.waitForFunction((t) => [...document.querySelectorAll('.toast')].some((e) => e.textContent.includes(t)), { timeout: 8000 }, text)
   const folder = async (name) => {

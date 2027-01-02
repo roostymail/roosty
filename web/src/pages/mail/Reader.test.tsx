@@ -1,5 +1,5 @@
 import { fireEvent, render, screen } from '@solidjs/testing-library'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Body, Summary } from '../../lib/api'
 import { me, setMe, setToasts, toasts } from '../../lib/state'
 import { bodyOf, summary } from '../../test/data'
@@ -8,7 +8,7 @@ import { allBoxes } from '../../test/data'
 import { fakeServer, settle } from '../../test/server'
 import { composer, setComposer } from './Composer'
 import Reader from './Reader'
-import { body, selected, setBody, setMailboxes, setMessages, setSelected, setView } from './store'
+import { body, frameDrawn, selected, setBody, setMailboxes, setMessages, setSelected, setView } from './store'
 
 /** Opens a message in the reader as the store would after loading it. */
 function show(m: Summary, b?: Body) {
@@ -185,6 +185,10 @@ describe('Reader: remote images', () => {
     ])
     expect(me()?.prefs.trustedSenders).toEqual(['loja@exemplo.test', 'ana@roosty.test'])
     expect(toasts().map((t) => t.text)).toEqual(['Imagens de Ana@Roosty.Test serão sempre exibidas'])
+    // The list is saved a moment later. Waiting for it here keeps that request out of the tests that follow.
+    await vi.waitFor(() => expect(srv.requests).toEqual([
+      { route: 'PUT /api/prefs', body: { trustedSenders: ['loja@exemplo.test', 'ana@roosty.test'] } },
+    ]), { timeout: 2000 })
   })
 
   it('trusts nobody when the server refuses', async () => {
@@ -322,5 +326,24 @@ describe('Reader: actions', () => {
     setView({ mailbox: 'Drafts', title: 'Rascunhos' })
     const { container } = show(summary(7, { mailbox: 'Drafts' }))
     expect(container.querySelector('.quick-reply')).toBeNull()
+  })
+})
+
+describe('Reader: knowing when the message is on the screen', () => {
+  it('says the body is drawn once the frame has loaded it, and not before', () => {
+    const { container } = show(summary(7))
+    expect(frameDrawn()).toBe(false)
+    fireEvent.load(container.querySelector('iframe')!)
+    expect(frameDrawn()).toBe(true)
+  })
+
+  it('is not drawn again until the frame loads the next body', () => {
+    const { container } = show(summary(7))
+    fireEvent.load(container.querySelector('iframe')!)
+    setBody(bodyOf(summary(7), { html: '<p>outra versão</p>', hasHtml: true }))
+    expect(frameDoc(container)).toContain('outra versão')
+    expect(frameDrawn()).toBe(false)
+    fireEvent.load(container.querySelector('iframe')!)
+    expect(frameDrawn()).toBe(true)
   })
 })
